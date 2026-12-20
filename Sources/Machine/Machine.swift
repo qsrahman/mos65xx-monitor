@@ -18,6 +18,17 @@ public struct Instruction: Sendable, Equatable, Identifiable {
     public let text: String
 }
 
+/// One traced cycle: the bus access and the CPU after it.
+public struct TraceEntry: Sendable, Equatable, Identifiable {
+    public var id: UInt64 { cycle }
+    public let cycle: UInt64
+    public let bus: BusCycle
+    public let access: String
+    public let registers: Registers
+    public let opcode: UInt8
+    public let step: UInt8
+}
+
 /// The input lines, as the host drives them. IRQ and NMI are asserted when true.
 public struct Lines: Sendable, Equatable {
     public var irq = false
@@ -208,14 +219,21 @@ public final class Machine {
         }
     }
 
-    /// The latest cycles, oldest first, formatted by the library.
-    public var trace: [String] {
-        (records[traceNext...] + records[..<traceNext]).map { entry in
-            var entry = entry
-            var text = [CChar](repeating: 0, count: Int(M6502_TRACE_SIZE))
-            let error = m6502_format_trace(&entry, &text, text.count)
-            precondition(error == M6502_OK)
-            return text.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+    /// The latest cycles, oldest first.
+    public var trace: [TraceEntry] {
+        // In the order of m6502_access_kind_t.
+        let access = ["Opcode", "Operand", "Data", "Dummy", "Stack", "Vector", "JAM"]
+        return (records[traceNext...] + records[..<traceNext]).map { entry in
+            let cycle = entry.cycle
+            let r = entry.regs
+            return TraceEntry(
+                cycle: cycle.cycle,
+                bus: BusCycle(
+                    address: cycle.addr, data: cycle.data, isWrite: cycle.rw == M6502_BUS_WRITE,
+                    isOpcodeFetch: cycle.sync, isHeld: cycle.held),
+                access: access[Int(cycle.access.rawValue)],
+                registers: Registers(a: r.a, x: r.x, y: r.y, sp: r.sp, p: r.p, pc: r.pc),
+                opcode: entry.opcode, step: entry.step)
         }
     }
 

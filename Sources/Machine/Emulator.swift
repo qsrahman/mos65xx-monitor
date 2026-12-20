@@ -12,7 +12,7 @@ public struct Snapshot: Sendable, Equatable {
     public var breakpoints: Set<UInt16> = []
     /// The breakpoint that ended the last run.
     public var stoppedAt: UInt16?
-    public var trace: [String] = []
+    public var trace: [TraceEntry] = []
     public var lines = Lines()
     public var message: String?
 

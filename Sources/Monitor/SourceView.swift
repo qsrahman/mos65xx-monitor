@@ -50,7 +50,7 @@ struct SourceView: View {
     @State private var selection = AttributedTextSelection()
     @State private var problems: [SourceProblem] = []
     @State private var selectedProblem: Int?
-    @State private var status = ""
+    @State private var status = "Not assembled yet"
     @State private var isAssembling = false
     @FocusState private var isEditing: Bool
 
@@ -65,11 +65,8 @@ struct SourceView: View {
                 problemList.frame(minHeight: 80, idealHeight: 120)
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            Text(status)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .background(.bar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            StatusBar { Text(status) }
         }
         .frame(minWidth: 620, minHeight: 440)
         .toolbar {

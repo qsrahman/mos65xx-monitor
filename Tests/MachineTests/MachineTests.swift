@@ -115,18 +115,15 @@ private actor Updates {
 @Test func theTraceMatchesEveryCycleTheCoreReports() throws {
     let machine = Machine()
     try machine.load(sample(), at: 0x8000)
-    var seen: [String] = []
+    var seen: [BusCycle] = []
     for _ in 0..<(Machine.traceLimit + 50) {
         try machine.tick()
-        let cycle = try #require(machine.lastCycle)
-        seen.append(
-            String(format: "%llu %@ $%04X $%02X ", machine.cycles, cycle.isWrite ? "W" : "R",
-                   cycle.address, cycle.data))
+        seen.append(try #require(machine.lastCycle))
     }
-    #expect(machine.trace.count == Machine.traceLimit)
-    for (line, expected) in zip(machine.trace, seen.suffix(Machine.traceLimit)) {
-        #expect(line.hasPrefix(expected))
-    }
+    let trace = machine.trace
+    #expect(trace.map(\.bus) == Array(seen.suffix(Machine.traceLimit)))
+    #expect(trace.first?.cycle == machine.cycles - UInt64(Machine.traceLimit - 1))
+    #expect(trace.last?.cycle == machine.cycles && trace.last?.registers == machine.registers)
 }
 
 @Test func disassemblyListsInstructionsWithoutTakingInput() throws {

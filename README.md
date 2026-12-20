@@ -19,7 +19,7 @@ This needs cc65 (`brew install cc65`), found on `PATH` or in `/opt/homebrew/bin`
 ## Debugging
 
 - **Disassembly** starts at the current instruction. Click a line's circle, double-click the line, or use **Break at** to set a breakpoint. A run stops after the opcode fetch at a breakpoint.
-- **Cycle trace** lists the last 200 bus cycles with the registers after each.
+- **Cycle trace** lists the last 200 bus cycles, newest first, with the registers after each. The bar along the bottom shows whether the machine is running and any error.
 - **IRQ**, **NMI** and **RDY** drive the input lines. IRQ is a level and NMI acts when it is switched on. With RDY off, a step runs a single held cycle. Loading releases all three.
 
 `Samples/interrupts.bin` installs handlers that print `I` and `N`.

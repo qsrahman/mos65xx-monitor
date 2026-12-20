@@ -4,6 +4,8 @@ set -e
 cd "$(dirname "$0")"
 swift build -c release
 app="build/M6502 Monitor.app"
+# A binary copied over an old one keeps its cached signature, and macOS then kills it.
+rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$(swift build -c release --show-bin-path)/Monitor" "$app/Contents/MacOS/Monitor"
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -25,4 +27,5 @@ cat > "$app/Contents/Info.plist" <<PLIST
   </dict></array>
 </dict></plist>
 PLIST
+codesign --force --sign - "$app"
 echo "$app"

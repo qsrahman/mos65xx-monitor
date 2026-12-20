@@ -18,24 +18,33 @@ struct MonitorView: View {
         }
     }
 
+    private var statusImage: String {
+        if snapshot.isRunning {
+            "play.fill"
+        } else if snapshot.stoppedAt != nil {
+            "circle.fill"
+        } else {
+            "pause.fill"
+        }
+    }
+
     var body: some View {
         HSplitView {
             MachinePane(model: model)
                 .frame(minWidth: 520, idealWidth: 580)
             DebugPane(model: model)
-                .frame(minWidth: 480, idealWidth: 600)
+                .frame(minWidth: 520, idealWidth: 660)
         }
-        .frame(minWidth: 1020, minHeight: 700)
-        .safeAreaInset(edge: .bottom) {
-            if let message = model.error ?? snapshot.message {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(.bar)
+        .frame(minWidth: 1060, minHeight: 700)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            StatusBar {
+                Label(status, systemImage: statusImage)
+                if let message = model.error ?? snapshot.message {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                }
             }
         }
-        .navigationSubtitle(status)
         .toolbar { toolbar }
         .fileImporter(isPresented: $model.isImporting, allowedContentTypes: [.data]) { result in
             switch result {
@@ -97,6 +106,26 @@ struct MonitorView: View {
     }
 }
 
+/// The strip along the bottom of a window that says what is going on.
+struct StatusBar<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 16) {
+                content
+                Spacer()
+            }
+            .font(.callout)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+        }
+        .background(.bar)
+    }
+}
+
 /// Where a binary or an assembled program goes.
 struct LoadAddressField: View {
     @Bindable var model: Model
@@ -119,10 +148,10 @@ private struct MachinePane: View {
     private var snapshot: Snapshot { model.snapshot }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             GroupBox("Processor") { processor }
             GroupBox("Input lines") {
-                HStack(spacing: 24) {
+                HStack(spacing: 16) {
                     Toggle("IRQ", isOn: model.line(\.irq))
                         .help("On asserts IRQ")
                     Toggle("NMI", isOn: model.line(\.nmi))
@@ -136,17 +165,16 @@ private struct MachinePane: View {
                 .lineLimit(1)
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .padding(4)
             }
             GroupBox("Terminal: writes to $F001, reads from $F004") { terminal }
             GroupBox("Memory") { memory }
         }
-        .padding(12)
+        .padding(6)
     }
 
     private var processor: some View {
         let r = snapshot.registers
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 4) {
             Grid(horizontalSpacing: 24, verticalSpacing: 2) {
                 GridRow {
                     ForEach(["PC", "A", "X", "Y", "SP", "Flags", "Cycle"], id: \.self) {
@@ -183,7 +211,6 @@ private struct MachinePane: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
-        .padding(4)
     }
 
     private var terminal: some View {
@@ -208,7 +235,6 @@ private struct MachinePane: View {
                 Button("Send", action: send)
             }
         }
-        .padding(4)
     }
 
     private func send() {
@@ -251,7 +277,6 @@ private struct MachinePane: View {
             .font(.caption.monospaced())
             .frame(minHeight: 180)
         }
-        .padding(4)
     }
 
     private func show(page: UInt8) {
@@ -274,10 +299,10 @@ private struct DebugPane: View {
                 disassembly
                 breakpoints
             }
-            .padding(12)
+            .padding(6)
             .frame(minHeight: 320)
-            GroupBox("Cycle trace (last \(Machine.traceLimit))") { trace }
-                .padding(12)
+            GroupBox("Cycle trace (last \(Machine.traceLimit), newest first)") { trace }
+                .padding(6)
                 .frame(minHeight: 180)
         }
     }
@@ -347,18 +372,61 @@ private struct DebugPane: View {
     }
 
     private var trace: some View {
-        ScrollView([.horizontal, .vertical]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                // Each line starts with its cycle number, so the lines are distinct.
-                ForEach(snapshot.trace, id: \.self) { Text($0).fixedSize() }
+        // Newest first, so the latest cycle stays in view.
+        Table(Array(snapshot.trace.reversed())) {
+            Group {
+                TableColumn("Cycle") { (entry: TraceEntry) in
+                    Text(String(entry.cycle))
+                }
+                .width(min: 44, ideal: 62)
+                TableColumn("Bus") { (entry: TraceEntry) in
+                    Text(
+                        String(
+                            format: "%@ $%04X $%02X", entry.bus.isWrite ? "W" : "R",
+                            entry.bus.address, entry.bus.data))
+                }
+                .width(min: 80, ideal: 84)
+                TableColumn("Access") { (entry: TraceEntry) in
+                    Text(entry.bus.isHeld ? "\(entry.access), held" : entry.access)
+                }
+                .width(min: 48, ideal: 54)
+                TableColumn("PC") { (entry: TraceEntry) in
+                    Text(String(format: "%04X", entry.registers.pc))
+                }
+                .width(32)
             }
-            .font(.caption.monospaced())
-            .textSelection(.enabled)
-            .padding(4)
+            Group {
+                TableColumn("A") { (entry: TraceEntry) in
+                    Text(String(format: "%02X", entry.registers.a))
+                }
+                .width(18)
+                TableColumn("X") { (entry: TraceEntry) in
+                    Text(String(format: "%02X", entry.registers.x))
+                }
+                .width(18)
+                TableColumn("Y") { (entry: TraceEntry) in
+                    Text(String(format: "%02X", entry.registers.y))
+                }
+                .width(18)
+                TableColumn("SP") { (entry: TraceEntry) in
+                    Text(String(format: "%02X", entry.registers.sp))
+                }
+                .width(18)
+                TableColumn("P") { (entry: TraceEntry) in
+                    Text(String(format: "%02X", entry.registers.p))
+                }
+                .width(18)
+                TableColumn("Op") { (entry: TraceEntry) in
+                    Text(String(format: "%02X", entry.opcode))
+                }
+                .width(18)
+                TableColumn("Step") { (entry: TraceEntry) in
+                    Text(String(entry.step))
+                }
+                .width(32)
+            }
         }
-        .defaultScrollAnchor(.bottomLeading)
-        .frame(maxWidth: .infinity)
-        .background(.background)
+        .font(.caption.monospaced())
     }
 
     private func toggle(_ address: UInt16) {
