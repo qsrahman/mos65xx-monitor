@@ -48,8 +48,8 @@ private func text(_ bytes: [UInt8]) -> String { String(decoding: bytes, as: UTF8
 
 @Test func anUndocumentedOpcodeIsReported() throws {
     let machine = Machine()
-    try machine.load([0xA7], at: 0x8000)
-    #expect(throws: MachineError.unimplemented(opcode: 0xA7)) { try machine.stepInstruction() }
+    try machine.load([0x8B], at: 0x8000)
+    #expect(throws: MachineError.unimplemented(opcode: 0x8B)) { try machine.stepInstruction() }
     try machine.reset()
     #expect(machine.registers.pc == 0x8000)
 }

@@ -34,7 +34,7 @@ This needs cc65 (`brew install cc65`), found on `PATH` or in `/opt/homebrew/bin`
 | `$F001` | A write appends the byte to the output |
 | `$F004` | A read takes the next input byte, or 0 if there is none |
 
-Only documented opcodes run; an undocumented one stops the machine with a message.
+The unofficial NOPs, the unstable opcodes and JAM do not run yet; one of them stops the machine with a message.
 
 The samples are built from their `.s` files, for example:
 
