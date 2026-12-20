@@ -55,31 +55,32 @@ struct SourceView: View {
     @FocusState private var isEditing: Bool
 
     var body: some View {
-        VSplitView {
-            TextEditor(text: $text, selection: $selection)
-                .font(.body.monospaced())
-                .autocorrectionDisabled()
-                .focused($isEditing)
-                .frame(minHeight: 240)
-            if !problems.isEmpty {
-                problemList.frame(minHeight: 80, idealHeight: 120)
+        VStack(spacing: 0) {
+            Divider()
+            VSplitView {
+                TextEditor(text: $text, selection: $selection)
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                    .focused($isEditing)
+                    .frame(minHeight: 240)
+                if !problems.isEmpty {
+                    problemList.frame(minHeight: 80, idealHeight: 120)
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            StatusBar { Text(status) }
-        }
-        .frame(minWidth: 620, minHeight: 440)
-        .toolbar {
-            ToolbarItem {
+            StatusBar {
+                Text(status)
+                Spacer()
                 LoadAddressField(model: model)
-            }
-            ToolbarItem(placement: .primaryAction) {
                 Button("Assemble & Load", systemImage: "hammer.fill", action: assemble)
-                    .labelStyle(.titleAndIcon)
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut("b")
                     .disabled(isAssembling)
+                    .help("Assemble & Load (⌘B)")
             }
         }
+        .frame(minWidth: 620, minHeight: 440)
         // The document changes underneath the editor on open, revert and undo.
         .onChange(of: document.text, initial: true) {
             if String(text.characters) != document.text {

@@ -115,8 +115,8 @@ struct StatusBar<Content: View>: View {
             Divider()
             HStack(spacing: 16) {
                 content
-                Spacer()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .font(.callout)
             .lineLimit(1)
             .padding(.horizontal, 8)
