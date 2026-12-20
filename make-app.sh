@@ -15,6 +15,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>M6502 Monitor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array>
+      <string>public.assembly-source</string><string>public.plain-text</string>
+    </array>
+  </dict></array>
 </dict></plist>
 PLIST
 echo "$app"

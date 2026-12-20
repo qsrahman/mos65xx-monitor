@@ -11,7 +11,8 @@ public struct BusCycle: Sendable, Equatable {
 }
 
 /// One line of the disassembly.
-public struct Instruction: Sendable, Equatable {
+public struct Instruction: Sendable, Equatable, Identifiable {
+    public var id: UInt16 { address }
     public let address: UInt16
     public let bytes: [UInt8]
     public let text: String
@@ -42,16 +43,11 @@ public enum MachineError: Error, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case let .doesNotFit(size, address):
-            "\(size) bytes do not fit between $\(hex(address)) and $FFFF"
+            String(format: "%d bytes do not fit between $%04X and $FFFF", size, address)
         case let .unimplemented(opcode):
-            "Opcode $\(hex(opcode)) is undocumented and not implemented yet. Reset to continue."
+            String(format: "Opcode $%02X is undocumented and not implemented yet. Reset to continue.", opcode)
         }
     }
-}
-
-public func hex<T: FixedWidthInteger>(_ value: T) -> String {
-    let digits = String(value, radix: 16, uppercase: true)
-    return String(repeating: "0", count: max(0, T.bitWidth / 4 - digits.count)) + digits
 }
 
 /// A 6502 with 64 KB of RAM, a text output address and a key input address.
@@ -219,7 +215,7 @@ public final class Machine {
             var text = [CChar](repeating: 0, count: Int(M6502_TRACE_SIZE))
             let error = m6502_format_trace(&entry, &text, text.count)
             precondition(error == M6502_OK)
-            return string(text)
+            return text.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
         }
     }
 
@@ -238,12 +234,9 @@ public final class Machine {
             precondition(error == M6502_OK)
             let bytes = (0..<UInt16(length)).map { memory[Int(address &+ $0)] }
             defer { address &+= UInt16(length) }
-            return Instruction(address: address, bytes: bytes, text: string(text))
+            let line = text.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            return Instruction(address: address, bytes: bytes, text: line)
         }
-    }
-
-    private func string(_ text: [CChar]) -> String {
-        String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     /// Queues bytes for the program to read from `inputAddress`.

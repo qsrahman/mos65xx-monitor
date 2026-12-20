@@ -70,7 +70,7 @@ public struct Assembler: Sendable {
         }
         var problems = try run(ca65, options + [Self.sourceName], in: work)
         problems += try run(
-            ld65, ["-t", "none", "-S", "$\(hex(address))", "-o", "main.bin", "main.o"], in: work)
+            ld65, ["-t", "none", "-S", String(format: "$%04X", address), "-o", "main.bin", "main.o"], in: work)
 
         let bytes = [UInt8](try Data(contentsOf: work.appending(path: "main.bin")))
         guard !bytes.isEmpty else {

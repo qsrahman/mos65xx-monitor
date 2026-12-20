@@ -27,8 +27,6 @@ public actor Emulator {
     private let machine = Machine()
     private var viewedPage: UInt8 = 0
     private var message: String?
-    /// Counts run and pause requests, so that a superseded run loop ends.
-    private var generation = 0
     private var isRunning = false
     private var stoppedAt: UInt16?
 
@@ -61,13 +59,11 @@ public actor Emulator {
         } catch {
             message = "\(error)"
             isRunning = false
-            generation += 1
         }
         return snapshot()
     }
 
     public func load(_ bytes: [UInt8], at address: UInt16) -> Snapshot {
-        _ = pause()
         viewedPage = UInt8(address >> 8)
         return perform { try $0.load(bytes, at: address) }
     }
@@ -94,23 +90,19 @@ public actor Emulator {
         return snapshot()
     }
 
-    public func pause() -> Snapshot {
-        generation += 1
-        isRunning = false
-        return snapshot()
-    }
-
-    /// Runs until paused, a breakpoint or a failure, reporting after each batch.
+    /// Runs until the calling task is cancelled, a breakpoint or a failure, reporting after each
+    /// batch and once more when it stops.
     public func run(update: @Sendable (Snapshot) async -> Void) async {
-        generation += 1
-        let mine = generation
         isRunning = true
         message = nil
         stoppedAt = nil
-        while mine == generation {
+        while isRunning && !Task.isCancelled {
             await update(runBatch())
+            // Cancellation ends the sleep early, and then the loop.
             try? await Task.sleep(for: .milliseconds(16))
         }
+        isRunning = false
+        await update(snapshot())
     }
 
     private func runBatch() -> Snapshot {
@@ -121,7 +113,6 @@ public actor Emulator {
         }
         stoppedAt = hit
         isRunning = false
-        generation += 1
         return snapshot()
     }
 }

@@ -67,8 +67,9 @@ private actor Updates {
     while await updates.last.output.isEmpty {
         try await Task.sleep(for: .milliseconds(5))
     }
-    let paused = await emulator.pause()
+    run.cancel()
     await run.value
+    let paused = await emulator.snapshot()
     #expect(!paused.isRunning && text(paused.output) == "Hello from the 6502\n")
     #expect(await emulator.snapshot().cycles == paused.cycles)
     #expect(await emulator.stepCycle().cycles == paused.cycles + 1)
@@ -118,7 +119,9 @@ private actor Updates {
     for _ in 0..<(Machine.traceLimit + 50) {
         try machine.tick()
         let cycle = try #require(machine.lastCycle)
-        seen.append("\(machine.cycles) \(cycle.isWrite ? "W" : "R") $\(hex(cycle.address)) $\(hex(cycle.data)) ")
+        seen.append(
+            String(format: "%llu %@ $%04X $%02X ", machine.cycles, cycle.isWrite ? "W" : "R",
+                   cycle.address, cycle.data))
     }
     #expect(machine.trace.count == Machine.traceLimit)
     for (line, expected) in zip(machine.trace, seen.suffix(Machine.traceLimit)) {

@@ -1,6 +1,6 @@
 # mos65xx-monitor
 
-A macOS app for running 6502 programs on the [mos65xx](../mos65xx) core. It needs macOS 14 or newer, Xcode, [cc65](https://cc65.github.io) for the editor, and the `mos65xx` checkout next to this one: `Sources/CM6502` links to its sources.
+A macOS app for running 6502 programs on the [mos65xx](../mos65xx) core. It needs macOS 26 or newer, Xcode, [cc65](https://cc65.github.io) for the editor, and the `mos65xx` checkout next to this one: `Sources/CM6502` links to its sources.
 
 ```sh
 swift run Monitor Samples/hello.bin   # run from the terminal
@@ -8,19 +8,19 @@ swift run Monitor Samples/hello.bin   # run from the terminal
 swift test                            # machine tests, no UI
 ```
 
-**Load…** clears memory, loads a raw binary at the address shown, points the reset vector there and resets. **Step Cycle** (⌘J) runs one clock cycle, **Step** (⌘K) finishes the current instruction, and **Run**/**Pause** (⌘R) runs freely.
+The toolbar and the **Machine** menu load a raw binary (⌘L), reset (⇧⌘R), step one clock cycle (⌘J) or one instruction (⌘K), and run or pause (⌘R). Loading clears memory, points the reset vector at the load address and resets.
 
 ## Writing programs
 
-**Source…** (⌘E) opens the editor. **Assemble & Load** (⌘B) runs `ca65` and `ld65` on the text, saved or not, and loads the result at the address shown. Code needs no `.org`: it is linked to run there. Errors are listed below the editor and their lines are marked; click one to select its line. `.include` and `.incbin` look beside the saved file. Running `swift run Monitor program.s` opens that file in the editor.
+**File > New** (⌘N) or **Open…** (⌘O) gives a source window, with the usual macOS saving, renaming and reverting. **Assemble & Load** (⌘B) runs `ca65` and `ld65` on the text, saved or not, and loads the result. Code needs no `.org`: it is linked to run at the load address. Errors are listed below the editor and their lines are marked; click one to select its line. `.include` and `.incbin` look beside the saved file. `swift run Monitor program.s` opens that file.
 
-This needs cc65 (`brew install cc65`), found on `PATH` or in `/opt/homebrew/bin`, `/usr/local/bin` or `/opt/local/bin`.
+This needs cc65 (`brew install cc65`), found on `PATH` or in `/opt/homebrew/bin`, `/usr/local/bin` or `/opt/local/bin`. Build the app with `./make-app.sh` to have the Finder offer it for `.s` files.
 
 ## Debugging
 
-- **Disassembly** starts at the current instruction. Click a line, or use **Break at**, to set or clear a breakpoint. A run stops after the opcode fetch at a breakpoint.
+- **Disassembly** starts at the current instruction. Click a line's circle, double-click the line, or use **Break at** to set a breakpoint. A run stops after the opcode fetch at a breakpoint.
 - **Cycle trace** lists the last 200 bus cycles with the registers after each.
-- **IRQ asserted**, **NMI asserted** and **RDY (ready)** drive the input lines. IRQ is a level and NMI acts when it is switched on. With RDY off, **Step** runs a single held cycle. **Load…** releases all three.
+- **IRQ**, **NMI** and **RDY** drive the input lines. IRQ is a level and NMI acts when it is switched on. With RDY off, a step runs a single held cycle. Loading releases all three.
 
 `Samples/interrupts.bin` installs handlers that print `I` and `N`.
 

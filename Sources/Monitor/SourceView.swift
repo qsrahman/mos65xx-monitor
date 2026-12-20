@@ -1,26 +1,13 @@
-import AppKit
 import Machine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The source being edited and the result of the last assembly.
-@MainActor @Observable
-final class SourceDocument {
-    var text = SourceDocument.template
-    var url: URL?
-    private(set) var problems: [SourceProblem] = []
-    /// Counts assemblies and opens, so that the editor knows when to redraw its marks.
-    private(set) var revision = 0
-    var jump = Jump()
-    private(set) var status = ""
-    private(set) var isAssembling = false
-    private var savedText = SourceDocument.template
+/// An assembly source file. DocumentGroup supplies open, save, revert and unsaved-change handling.
+struct SourceFile: FileDocument {
+    static let readableContentTypes: [UTType] = [.assemblyLanguageSource, .plainText]
 
-    var isEdited: Bool { text != savedText }
-    var name: String { url?.lastPathComponent ?? "Untitled" }
-
-    private static let template = """
-        ; Writes to $F001 appear in the output. Reads of $F004 take typed input.
+    var text = """
+        ; Writes to $F001 appear in the terminal. Reads of $F004 take typed input.
         OUT     = $F001
 
         start:  ldx #0
@@ -36,68 +23,139 @@ final class SourceDocument {
 
         """
 
-    /// Asks before unsaved changes are lost. True if it is fine to go on.
-    func mayDiscard() -> Bool {
-        guard isEdited else {
-            return true
+    init() {}
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents,
+            let text = String(data: data, encoding: .utf8)
+        else {
+            throw CocoaError(.fileReadCorruptFile)
         }
-        let alert = NSAlert()
-        alert.messageText = "Discard the unsaved changes to \(name)?"
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Discard").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn
+        self.text = text
     }
 
-    func choose() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.data]
-        if mayDiscard(), panel.runModal() == .OK, let url = panel.url {
-            open(url)
-        }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
+}
 
-    func open(_ url: URL) {
-        do {
-            text = try String(contentsOf: url, encoding: .utf8)
-            savedText = text
-            self.url = url
-            show([], status: "Opened \(name)")
-        } catch {
-            status = error.localizedDescription
-        }
-    }
+struct SourceView: View {
+    @Bindable var model: Model
+    @Binding var document: SourceFile
+    /// Where `.include` and `.incbin` also look; nil until the file is saved.
+    let folder: URL?
 
-    func save(asking: Bool = false) {
-        var target = asking ? nil : url
-        if target == nil {
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = url?.lastPathComponent ?? "program.s"
-            guard panel.runModal() == .OK else {
-                return
+    /// The editor's copy of the text, which carries the error marks.
+    @State private var text = AttributedString()
+    @State private var selection = AttributedTextSelection()
+    @State private var problems: [SourceProblem] = []
+    @State private var selectedProblem: Int?
+    @State private var status = ""
+    @State private var isAssembling = false
+    @FocusState private var isEditing: Bool
+
+    var body: some View {
+        VSplitView {
+            TextEditor(text: $text, selection: $selection)
+                .font(.body.monospaced())
+                .autocorrectionDisabled()
+                .focused($isEditing)
+                .frame(minHeight: 240)
+            if !problems.isEmpty {
+                problemList.frame(minHeight: 80, idealHeight: 120)
             }
-            target = panel.url
         }
-        guard let target else {
-            return
+        .safeAreaInset(edge: .bottom) {
+            Text(status)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(.bar)
         }
-        do {
-            try text.write(to: target, atomically: true, encoding: .utf8)
-            savedText = text
-            url = target
-            status = "Saved \(name)"
-        } catch {
-            status = error.localizedDescription
+        .frame(minWidth: 620, minHeight: 440)
+        .toolbar {
+            ToolbarItem {
+                LoadAddressField(model: model)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Assemble & Load", systemImage: "hammer.fill", action: assemble)
+                    .labelStyle(.titleAndIcon)
+                    .keyboardShortcut("b")
+                    .disabled(isAssembling)
+            }
+        }
+        // The document changes underneath the editor on open, revert and undo.
+        .onChange(of: document.text, initial: true) {
+            if String(text.characters) != document.text {
+                text = AttributedString(document.text)
+                selection = AttributedTextSelection()
+            }
+        }
+        .onChange(of: text) {
+            let typed = String(text.characters)
+            if typed != document.text {
+                document.text = typed
+            }
+        }
+        .onChange(of: selectedProblem) {
+            if let index = selectedProblem, problems.indices.contains(index),
+                problems[index].file == nil, let line = problems[index].line
+            {
+                select(line: line)
+            }
+        }
+    }
+
+    private var problemList: some View {
+        List(selection: $selectedProblem) {
+            ForEach(Array(problems.enumerated()), id: \.offset) { index, problem in
+                let place = [problem.file, problem.line.map { "line \($0)" }]
+                    .compactMap { $0 }.joined(separator: " ")
+                Label(
+                    place.isEmpty ? problem.message : "\(place): \(problem.message)",
+                    systemImage: problem.isError ? "xmark.octagon.fill" : "exclamationmark.triangle.fill"
+                )
+                .foregroundStyle(problem.isError ? .red : .yellow)
+                .tag(index)
+            }
+        }
+    }
+
+    private func range(ofLine number: Int) -> Range<AttributedString.Index>? {
+        let lines = text.characters.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.indices.contains(number - 1) else {
+            return nil
+        }
+        return lines[number - 1].startIndex..<lines[number - 1].endIndex
+    }
+
+    private func select(line: Int) {
+        if let range = range(ofLine: line) {
+            selection = AttributedTextSelection(range: range)
+            isEditing = true
+        }
+    }
+
+    /// Lists the problems and marks their lines, errors winning over warnings.
+    private func show(_ found: [SourceProblem], status: String) {
+        problems = found
+        selectedProblem = nil
+        self.status = status
+        text.backgroundColor = nil
+        for problem in found.sorted(by: { !$0.isError && $1.isError }) {
+            if problem.file == nil, let line = problem.line, let range = range(ofLine: line) {
+                text[range].backgroundColor = (problem.isError ? Color.red : .yellow).opacity(0.35)
+            }
         }
     }
 
     /// Assembles the text as it stands, saved or not, and loads the result.
-    func assemble(into model: Model) {
+    private func assemble() {
         guard let address = model.address() else {
             status = model.error ?? ""
             return
         }
-        let source = text
-        let folder = url?.deletingLastPathComponent()
+        let source = document.text
+        let folder = folder
         isAssembling = true
         status = "Assembling…"
         Task {
@@ -108,97 +166,18 @@ final class SourceDocument {
             isAssembling = false
             switch result {
             case let .success(assembly):
-                show(assembly.warnings, status: "Loaded \(assembly.bytes.count) bytes at $\(hex(address))")
+                show(
+                    assembly.warnings,
+                    status: String(format: "Loaded %d bytes at $%04X", assembly.bytes.count, address))
                 model.load(assembly.bytes, at: address)
             case let .failure(AssemblyError.failed(found)):
                 show(found, status: "Assembly failed. Nothing was loaded.")
                 if let line = found.first(where: { $0.file == nil && $0.isError })?.line {
-                    select(line)
+                    select(line: line)
                 }
             case let .failure(error):
                 show([], status: "\(error)")
             }
         }
-    }
-
-    func select(_ line: Int) {
-        jump = Jump(line: line, count: jump.count + 1)
-    }
-
-    private func show(_ problems: [SourceProblem], status: String) {
-        self.problems = problems
-        self.status = status
-        revision += 1
-    }
-
-    /// The lines of this file to colour, errors winning over warnings.
-    var marks: [Int: NSColor] {
-        var marks: [Int: NSColor] = [:]
-        for problem in problems where problem.file == nil {
-            guard let line = problem.line, problem.isError || marks[line] == nil else {
-                continue
-            }
-            marks[line] = (problem.isError ? NSColor.systemRed : .systemYellow)
-                .withAlphaComponent(0.35)
-        }
-        return marks
-    }
-}
-
-struct SourceView: View {
-    @Bindable var model: Model
-    @Bindable var document: SourceDocument
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button("Open…") { document.choose() }.keyboardShortcut("o")
-                Button("Save") { document.save() }.keyboardShortcut("s")
-                Button("Save As…") { document.save(asking: true) }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
-                Spacer()
-                Text("Load at $")
-                TextField("8000", text: $model.loadAddress).frame(width: 60)
-                Button("Assemble & Load") { document.assemble(into: model) }
-                    .keyboardShortcut("b")
-                    .disabled(document.isAssembling)
-            }
-            SourceEditor(
-                text: $document.text, marks: document.marks, revision: document.revision,
-                jump: document.jump
-            )
-            .border(.separator)
-            Text(document.status)
-            if !document.problems.isEmpty {
-                problemList
-            }
-        }
-        .font(.system(.body, design: .monospaced))
-        .padding()
-        .frame(minWidth: 620, minHeight: 480)
-        .navigationTitle(document.name + (document.isEdited ? " — edited" : ""))
-    }
-
-    private var problemList: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(document.problems.enumerated()), id: \.offset) { _, problem in
-                    let place = [problem.file, problem.line.map { "line \($0)" }]
-                        .compactMap { $0 }.joined(separator: " ")
-                    Button {
-                        if problem.file == nil, let line = problem.line {
-                            document.select(line)
-                        }
-                    } label: {
-                        Text(place.isEmpty ? problem.message : "\(place): \(problem.message)")
-                            .foregroundStyle(problem.isError ? .red : .yellow)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .frame(height: 100)
     }
 }
