@@ -111,3 +111,20 @@ func aSampleGoesFromSourceToTheSameBytes(name: String) throws {
     #expect(snapshot.breakpointAddress(for: "missing") == nil)
     #expect(snapshot.name(of: 0x8005) == "add" && snapshot.name(of: 0x8006) == "$8006")
 }
+
+@Test func breakpointsFollowTheirLabelsOnReassembly() throws {
+    let machine = Machine()
+    func load(_ source: String) throws {
+        let built = try Assembler().assemble(source, at: 0x8000, includeDirectory: nil)
+        try machine.load(built.bytes, at: 0x8000, symbols: built.symbols)
+    }
+    try load("start: nop\nkept: nop\ngone: nop\n jmp start\n")
+    // On start, on kept, on gone, and on the unlabelled jmp.
+    machine.breakpoints = [0x8000, 0x8001, 0x8002, 0x8003]
+    try load("start: nop\n nop\n nop\n nop\nkept: nop\n jmp start\n")
+    #expect(machine.breakpoints == [0x8000, 0x8004, 0x8003])
+
+    // Loading a binary leaves them be.
+    try machine.load([0xEA], at: 0x8000)
+    #expect(machine.breakpoints == [0x8000, 0x8004, 0x8003])
+}

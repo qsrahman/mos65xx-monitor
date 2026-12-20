@@ -18,7 +18,7 @@ This needs cc65 (`brew install cc65`), found on `PATH` or in `/opt/homebrew/bin`
 
 ## Debugging
 
-- **Disassembly** starts at the current instruction. Click a line's circle, double-click the line, or use **Break at** to set a breakpoint by label or hexadecimal address. A run stops after the opcode fetch at a breakpoint.
+- **Disassembly** starts at the current instruction. Click a line's circle, double-click the line, or use **Break at** to set a breakpoint by label or hexadecimal address. On reassembly, a breakpoint on a label moves with it, and goes if the label does; others stay at their address. A run stops after the opcode fetch at a breakpoint.
 - **Labels** from an assembled program appear in the disassembly and in place of operand addresses. Constants show too if they are above `$FF`. A raw binary has none.
 - **Cycle trace** lists the last 200 bus cycles, newest first, with the registers after each. It fills in when a run stops. The bar along the bottom shows whether the machine is running and any error.
 - **IRQ**, **NMI** and **RDY** drive the input lines. IRQ is a level and NMI acts when it is switched on. With RDY off, a step runs a single held cycle. Loading releases all three.

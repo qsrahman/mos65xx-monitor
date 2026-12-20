@@ -147,11 +147,29 @@ public final class Machine {
         initializeCPU()
         // A freshly initialized CPU has its lines released and RDY high.
         lines = Lines()
+        // A raw binary has no names to follow, so its breakpoints stay where they are.
+        if !symbols.isEmpty {
+            breakpoints = Set(breakpoints.compactMap { moved($0, to: symbols) })
+        }
         self.symbols = symbols
         records = []
         traceNext = 0
         lastCycle = nil
         try reset()
+    }
+
+    /// Where a breakpoint belongs once `new` replaces the symbols: with its label if it had one,
+    /// nowhere if that label is gone, and otherwise where it was.
+    private func moved(_ address: UInt16, to new: [Symbol]) -> UInt16? {
+        let names = symbols.filter { $0.address == address }.map(\.name)
+        for name in names {
+            // Local labels can repeat, so take the one nearest the old place.
+            let places = new.filter { $0.name == name }.map(\.address)
+            if let place = places.min(by: { abs(Int($0) - Int(address)) < abs(Int($1) - Int(address)) }) {
+                return place
+            }
+        }
+        return names.isEmpty ? address : nil
     }
 
     /// Runs the whole reset sequence, so that the next cycle is the first opcode fetch.
