@@ -51,14 +51,14 @@ public struct Registers: Sendable, Equatable {
 
 public enum MachineError: Error, Equatable, CustomStringConvertible {
     case doesNotFit(size: Int, address: UInt16)
-    case unimplemented(opcode: UInt8)
+    case jammed
 
     public var description: String {
         switch self {
         case let .doesNotFit(size, address):
             String(format: "%d bytes do not fit between $%04X and $FFFF", size, address)
-        case let .unimplemented(opcode):
-            String(format: "Opcode $%02X is undocumented and not implemented yet. Reset to continue.", opcode)
+        case .jammed:
+            "The CPU is jammed by a JAM opcode. Reset to continue."
         }
     }
 }
@@ -187,10 +187,8 @@ public final class Machine {
     public func tick() throws -> m6502_tick_result_t {
         var info = m6502_cycle_info_t()
         var result = M6502_TICK_PROGRESS
-        guard m6502_tick(cpu, &info, &result) == M6502_OK else {
-            // The only tick that can fail here is the one after fetching an undocumented opcode.
-            throw MachineError.unimplemented(opcode: lastCycle?.data ?? 0)
-        }
+        let error = m6502_tick(cpu, &info, &result)
+        precondition(error == M6502_OK)
         cycles = info.cycle
         lastCycle = BusCycle(address: info.addr, data: info.data, isWrite: info.rw == M6502_BUS_WRITE,
                              isOpcodeFetch: info.sync, isHeld: info.held)
@@ -200,6 +198,9 @@ public final class Machine {
             fetched = info.addr
         }
         record(&info)
+        if result == M6502_TICK_JAMMED {
+            throw MachineError.jammed
+        }
         return result
     }
 
