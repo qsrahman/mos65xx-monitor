@@ -30,6 +30,7 @@ final class Model {
     var loadAddress = "8000"
     var pageText = "80"
     var keys = ""
+    var breakText = ""
     var error: String?
     private let emulator = Emulator()
 
@@ -79,6 +80,29 @@ final class Model {
         apply { await $0.view(page: page) }
     }
 
+    func addBreakpoint() {
+        guard let address = UInt16(breakText, radix: 16) else {
+            error = "A breakpoint address must be hexadecimal, 0000 to FFFF."
+            return
+        }
+        error = nil
+        breakText = ""
+        if !snapshot.breakpoints.contains(address) {
+            apply { await $0.toggleBreakpoint(address) }
+        }
+    }
+
+    /// Changes one input line, keeping the others as they are.
+    func line(_ path: WritableKeyPath<Lines, Bool>) -> Binding<Bool> {
+        Binding {
+            self.snapshot.lines[keyPath: path]
+        } set: { value in
+            var lines = self.snapshot.lines
+            lines[keyPath: path] = value
+            self.apply { [lines] in await $0.set(lines) }
+        }
+    }
+
     func send() {
         let bytes = [UInt8]((keys + "\n").utf8)
         keys = ""
@@ -93,18 +117,29 @@ struct ContentView: View {
     private var snapshot: Snapshot { model.snapshot }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            controls
-            if let message = model.error ?? snapshot.message {
-                Text(message).foregroundStyle(.red)
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                controls
+                lines
+                if let message = model.error ?? snapshot.message {
+                    Text(message).foregroundStyle(.red)
+                } else if let address = snapshot.stoppedAt {
+                    Text("Stopped at breakpoint $\(hex(address))").foregroundStyle(.orange)
+                }
+                registers
+                output
+                memory
             }
-            registers
-            output
-            memory
+            .frame(width: 610)
+            VStack(alignment: .leading, spacing: 12) {
+                disassembly
+                breakpoints
+                trace
+            }
+            .frame(width: 560)
         }
         .font(.system(.body, design: .monospaced))
         .padding()
-        .frame(width: 640)
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data]) { result in
             if case let .success(url) = result {
                 model.load(url)
@@ -137,6 +172,72 @@ struct ContentView: View {
         }
     }
 
+    private var lines: some View {
+        HStack(spacing: 16) {
+            Toggle("IRQ asserted", isOn: model.line(\.irq))
+            Toggle("NMI asserted", isOn: model.line(\.nmi))
+            Toggle("RDY (ready)", isOn: model.line(\.ready))
+        }
+    }
+
+    private var disassembly: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("Disassembly (click a line to set or clear a breakpoint)")
+            ForEach(snapshot.listing, id: \.address) { line in
+                let isCurrent = line.address == snapshot.instructionAddress
+                let marker = snapshot.breakpoints.contains(line.address) ? "●" : " "
+                let bytes = line.bytes.map { hex($0) }.joined(separator: " ")
+                    .padding(toLength: 8, withPad: " ", startingAt: 0)
+                Button {
+                    model.apply { await $0.toggleBreakpoint(line.address) }
+                } label: {
+                    Text("\(marker) \(isCurrent ? "▶" : " ") \(hex(line.address))  \(bytes)  \(line.text)")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(isCurrent ? Color.accentColor.opacity(0.25) : .clear)
+            }
+        }
+    }
+
+    private var breakpoints: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Text("Break at $")
+                TextField("8000", text: $model.breakText)
+                    .frame(width: 60)
+                    .onSubmit { model.addBreakpoint() }
+                Button("Add") { model.addBreakpoint() }
+            }
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(snapshot.breakpoints.sorted(), id: \.self) { address in
+                        Button("$\(hex(address)) ✕") {
+                            model.apply { await $0.toggleBreakpoint(address) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var trace: some View {
+        VStack(alignment: .leading) {
+            Text("Cycle trace (last \(Machine.traceLimit))")
+            ScrollView {
+                Text(snapshot.trace.joined(separator: "\n"))
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+            }
+            .defaultScrollAnchor(.bottom)
+            .frame(height: 300)
+            .border(.separator)
+        }
+    }
+
     private var registers: some View {
         let r = snapshot.registers
         // Set flags are shown by letter, clear ones by a dot.
@@ -154,14 +255,26 @@ struct ContentView: View {
         .textSelection(.enabled)
     }
 
-    private var output: some View {
-        let text = String(decoding: snapshot.output, as: UTF8.self)
+    /// Program output, wrapped here at a fixed column: SwiftUI would add hyphens the program never
+    /// printed.
+    private var outputText: String {
+        String(decoding: snapshot.output, as: UTF8.self)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        return VStack(alignment: .leading) {
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line in
+                stride(from: 0, to: max(line.count, 1), by: 72)
+                    .map { String(line.dropFirst($0).prefix(72)) }
+                    .joined(separator: "\n")
+            }
+            .joined(separator: "\n")
+    }
+
+    private var output: some View {
+        VStack(alignment: .leading) {
             Text("Output (writes to $\(hex(Machine.outputAddress)))")
             ScrollView {
-                Text(text)
+                Text(outputText)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(6)

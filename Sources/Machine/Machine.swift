@@ -6,6 +6,28 @@ public struct BusCycle: Sendable, Equatable {
     public let data: UInt8
     public let isWrite: Bool
     public let isOpcodeFetch: Bool
+    /// RDY held this read, so the next cycle repeats it.
+    public var isHeld = false
+}
+
+/// One line of the disassembly.
+public struct Instruction: Sendable, Equatable {
+    public let address: UInt16
+    public let bytes: [UInt8]
+    public let text: String
+}
+
+/// The input lines, as the host drives them. IRQ and NMI are asserted when true.
+public struct Lines: Sendable, Equatable {
+    public var irq = false
+    public var nmi = false
+    public var ready = true
+
+    public init(irq: Bool = false, nmi: Bool = false, ready: Bool = true) {
+        self.irq = irq
+        self.nmi = nmi
+        self.ready = ready
+    }
 }
 
 public struct Registers: Sendable, Equatable {
@@ -40,10 +62,20 @@ public final class Machine {
     /// reads included, as on real hardware.
     public static let inputAddress: UInt16 = 0xF004
     private static let outputLimit = 16 * 1024
+    /// How many of the latest cycles the trace keeps.
+    public static let traceLimit = 200
 
     public private(set) var output: [UInt8] = []
     public private(set) var lastCycle: BusCycle?
     public private(set) var cycles: UInt64 = 0
+    public private(set) var lines = Lines()
+    /// Kept across loads and resets.
+    public var breakpoints: Set<UInt16> = []
+    /// A ring of the latest cycles; `traceNext` is the oldest once it is full.
+    private var records: [m6502_trace_t] = []
+    private var traceNext = 0
+    /// The opcode address of the instruction in progress, or nil between instructions.
+    private var fetched: UInt16?
     private var input: [UInt8] = []
     private var memory = [UInt8](repeating: 0, count: 0x10000)
     private let cpu = UnsafeMutablePointer<m6502_t>.allocate(capacity: 1)
@@ -65,6 +97,10 @@ public final class Machine {
         }
         bus.write = { context, address, value, _ in
             Unmanaged<Machine>.fromOpaque(context!).takeUnretainedValue().write(address, value)
+        }
+        // For the disassembler: RAM only, so that looking never takes a key.
+        bus.peek = { context, address in
+            Unmanaged<Machine>.fromOpaque(context!).takeUnretainedValue().memory[Int(address)]
         }
         let error = m6502_init(cpu, &bus, nil)
         precondition(error == M6502_OK)
@@ -98,6 +134,11 @@ public final class Machine {
         memory[0xFFFC] = UInt8(truncatingIfNeeded: address)
         memory[0xFFFD] = UInt8(truncatingIfNeeded: address >> 8)
         initializeCPU()
+        // A freshly initialized CPU has its lines released and RDY high.
+        lines = Lines()
+        records = []
+        traceNext = 0
+        lastCycle = nil
         try reset()
     }
 
@@ -107,6 +148,7 @@ public final class Machine {
         input = []
         let error = m6502_reset(cpu)
         precondition(error == M6502_OK)
+        fetched = nil
         try stepInstruction()
     }
 
@@ -121,19 +163,87 @@ public final class Machine {
         }
         cycles = info.cycle
         lastCycle = BusCycle(address: info.addr, data: info.data, isWrite: info.rw == M6502_BUS_WRITE,
-                             isOpcodeFetch: info.sync)
+                             isOpcodeFetch: info.sync, isHeld: info.held)
+        if result != M6502_TICK_PROGRESS {
+            fetched = nil
+        } else if info.sync {
+            fetched = info.addr
+        }
+        record(&info)
         return result
     }
 
-    /// Up to the end of the instruction, reset or interrupt entry in progress.
+    /// Up to the end of the instruction, reset or interrupt entry in progress. A cycle that RDY
+    /// holds also ends the step, since no number of them would finish it.
     public func stepInstruction() throws {
-        while try tick() == M6502_TICK_PROGRESS {}
+        while try tick() == M6502_TICK_PROGRESS, lastCycle?.isHeld == false {}
     }
 
-    public func run(cycles count: Int) throws {
+    /// Runs the given cycles, stopping after the opcode fetch at a breakpoint. Returns that address.
+    @discardableResult
+    public func run(cycles count: Int) throws -> UInt16? {
         for _ in 0..<count {
             try tick()
+            if let cycle = lastCycle, cycle.isOpcodeFetch, !cycle.isHeld,
+                breakpoints.contains(cycle.address)
+            {
+                return cycle.address
+            }
         }
+        return nil
+    }
+
+    public func set(_ new: Lines) {
+        var errors = [m6502_set_irq_line(cpu, new.irq), m6502_set_nmi_line(cpu, new.nmi)]
+        errors.append(m6502_set_rdy_line(cpu, new.ready))
+        precondition(errors.allSatisfy { $0 == M6502_OK })
+        lines = new
+    }
+
+    private func record(_ info: inout m6502_cycle_info_t) {
+        var entry = m6502_trace_t()
+        let error = m6502_get_trace(cpu, &info, &entry)
+        precondition(error == M6502_OK)
+        if records.count < Self.traceLimit {
+            records.append(entry)
+        } else {
+            records[traceNext] = entry
+            traceNext = (traceNext + 1) % Self.traceLimit
+        }
+    }
+
+    /// The latest cycles, oldest first, formatted by the library.
+    public var trace: [String] {
+        (records[traceNext...] + records[..<traceNext]).map { entry in
+            var entry = entry
+            var text = [CChar](repeating: 0, count: Int(M6502_TRACE_SIZE))
+            let error = m6502_format_trace(&entry, &text, text.count)
+            precondition(error == M6502_OK)
+            return string(text)
+        }
+    }
+
+    /// Where the instruction in progress starts, or the next one does.
+    public var instructionAddress: UInt16 {
+        fetched ?? registers.pc
+    }
+
+    /// `count` instructions in address order from `start`.
+    public func disassembly(from start: UInt16, count: Int) -> [Instruction] {
+        var address = start
+        return (0..<count).map { _ in
+            var text = [CChar](repeating: 0, count: Int(M6502_DISASSEMBLY_SIZE))
+            var length: UInt8 = 0
+            let error = m6502_disassemble(cpu, address, &text, text.count, &length)
+            precondition(error == M6502_OK)
+            let bytes = (0..<UInt16(length)).map { memory[Int(address &+ $0)] }
+            defer { address &+= UInt16(length) }
+            return Instruction(address: address, bytes: bytes, text: string(text))
+        }
+    }
+
+    private func string(_ text: [CChar]) -> String {
+        String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     /// Queues bytes for the program to read from `inputAddress`.

@@ -10,6 +10,14 @@ swift test                            # machine tests, no UI
 
 **Load…** clears memory, loads a raw binary at the address shown, points the reset vector there and resets. **Step Cycle** (⌘J) runs one clock cycle, **Step** (⌘K) finishes the current instruction, and **Run**/**Pause** (⌘R) runs freely.
 
+## Debugging
+
+- **Disassembly** starts at the current instruction. Click a line, or use **Break at**, to set or clear a breakpoint. A run stops after the opcode fetch at a breakpoint.
+- **Cycle trace** lists the last 200 bus cycles with the registers after each.
+- **IRQ asserted**, **NMI asserted** and **RDY (ready)** drive the input lines. IRQ is a level and NMI acts when it is switched on. With RDY off, **Step** runs a single held cycle. **Load…** releases all three.
+
+`Samples/interrupts.bin` installs handlers that print `I` and `N`.
+
 ## The machine
 
 64 KB of RAM and two special addresses:
@@ -21,7 +29,7 @@ swift test                            # machine tests, no UI
 
 Only documented opcodes run; an undocumented one stops the machine with a message.
 
-`Samples/hello.bin` is built from `Samples/hello.s`:
+The samples are built from their `.s` files, for example:
 
 ```sh
 ca65 Samples/hello.s -o hello.o
