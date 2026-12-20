@@ -76,3 +76,38 @@ func aSampleGoesFromSourceToTheSameBytes(name: String) throws {
         try Assembler(searchPaths: ["/nonexistent"]).assemble(" nop\n", at: 0, includeDirectory: nil)
     }
 }
+
+@Test func labelsAndAddressConstantsBecomeSymbols() throws {
+    let source = """
+        OUT = $F001
+        TEN = 10
+        start:  ldx #TEN
+        next:   sta OUT
+                lda table,x
+                bne next
+                jmp start
+        table:  .byte $F0
+        """
+    let built = try Assembler().assemble(source, at: 0x8000, includeDirectory: nil)
+    #expect(Set(built.symbols.map(\.name)) == ["OUT", "start", "next", "table"])
+
+    let machine = Machine()
+    try machine.load(built.bytes, at: 0x8000, symbols: built.symbols)
+    let listing = machine.disassembly(from: 0x8000, count: 5)
+    #expect(listing.map(\.text) == ["LDX #$0A", "STA OUT", "LDA table,X", "BNE next", "JMP start"])
+    #expect(listing.map(\.label) == ["start", "next", nil, nil, nil])
+
+    // A raw binary has no names, so none carry over to it.
+    try machine.load(built.bytes, at: 0x8000)
+    #expect(machine.disassembly(from: 0x8002, count: 1).map(\.text) == ["STA $F001"])
+}
+
+@Test func aBreakpointIsGivenByLabelOrAddress() {
+    var snapshot = Snapshot()
+    snapshot.symbols = [Symbol(name: "add", address: 0x8005)]
+    #expect(snapshot.breakpointAddress(for: "add") == 0x8005)
+    #expect(snapshot.breakpointAddress(for: "$add") == 0x0ADD)
+    #expect(snapshot.breakpointAddress(for: "8000") == 0x8000)
+    #expect(snapshot.breakpointAddress(for: "missing") == nil)
+    #expect(snapshot.name(of: 0x8005) == "add" && snapshot.name(of: 0x8006) == "$8006")
+}

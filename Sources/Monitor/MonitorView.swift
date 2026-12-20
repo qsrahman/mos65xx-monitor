@@ -12,7 +12,7 @@ struct MonitorView: View {
         if snapshot.isRunning {
             "Running"
         } else if let address = snapshot.stoppedAt {
-            String(format: "Stopped at breakpoint $%04X", address)
+            "Stopped at breakpoint \(snapshot.name(of: address))"
         } else {
             "Paused"
         }
@@ -334,6 +334,11 @@ private struct DebugPane: View {
                 Text(String(format: "%04X", line.address))
             }
             .width(68)
+            TableColumn("Label") { line in
+                Text(line.label ?? "")
+                    .foregroundStyle(.tint)
+            }
+            .width(min: 60, ideal: 100)
             TableColumn("Bytes") { line in
                 Text(line.bytes.map { String(format: "%02X", $0) }.joined(separator: " "))
             }
@@ -353,14 +358,14 @@ private struct DebugPane: View {
 
     private var breakpoints: some View {
         HStack {
-            TextField("Break at $", text: $breakText)
-                .frame(width: 140)
+            TextField("Break at label or $", text: $breakText)
+                .frame(width: 160)
                 .onSubmit(add)
             Button("Add", action: add)
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(snapshot.breakpoints.sorted(), id: \.self) { address in
-                        Button(String(format: "$%04X", address), systemImage: "xmark.circle") {
+                        Button(snapshot.name(of: address), systemImage: "xmark.circle") {
                             toggle(address)
                         }
                         .labelStyle(.titleAndIcon)
@@ -427,6 +432,11 @@ private struct DebugPane: View {
             }
         }
         .font(.caption.monospaced())
+        .overlay {
+            if snapshot.isRunning {
+                Text("Pause to see the trace").foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func toggle(_ address: UInt16) {
@@ -434,8 +444,8 @@ private struct DebugPane: View {
     }
 
     private func add() {
-        guard let address = UInt16(breakText, radix: 16) else {
-            model.error = "A breakpoint address must be hexadecimal, 0000 to FFFF."
+        guard let address = snapshot.breakpointAddress(for: breakText) else {
+            model.error = "A breakpoint is a label or a hexadecimal address, 0000 to FFFF."
             return
         }
         model.error = nil

@@ -132,7 +132,7 @@ private actor Updates {
     machine.type([0x41])
     let listing = machine.disassembly(from: 0x8000, count: 3)
     #expect(listing.map(\.text) == ["CLD", "LDX #$00", "LDA $8019,X"])
-    #expect(listing[2] == Instruction(address: 0x8003, bytes: [0xBD, 0x19, 0x80], text: "LDA $8019,X"))
+    #expect(listing[2] == Instruction(address: 0x8003, bytes: [0xBD, 0x19, 0x80], text: "LDA $8019,X", label: nil))
     _ = machine.disassembly(from: Machine.inputAddress, count: 4)
     try machine.run(cycles: 1000)
     #expect(text(machine.output).hasSuffix("A"))

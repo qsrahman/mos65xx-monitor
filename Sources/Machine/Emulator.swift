@@ -10,6 +10,7 @@ public struct Snapshot: Sendable, Equatable {
     public var listing: [Instruction] = []
     public var instructionAddress: UInt16 = 0
     public var breakpoints: Set<UInt16> = []
+    public var symbols: [Symbol] = []
     /// The breakpoint that ended the last run.
     public var stoppedAt: UInt16?
     public var trace: [TraceEntry] = []
@@ -17,6 +18,18 @@ public struct Snapshot: Sendable, Equatable {
     public var message: String?
 
     public init() {}
+
+    /// The label of an address, or the address in hexadecimal.
+    public func name(of address: UInt16) -> String {
+        symbols.first { $0.address == address }?.name ?? String(format: "$%04X", address)
+    }
+
+    /// Where a breakpoint typed as a label or a hexadecimal address goes. A label wins, so
+    /// "$add" is how to mean the address when both fit.
+    public func breakpointAddress(for text: String) -> UInt16? {
+        let hex = text.hasPrefix("$") ? String(text.dropFirst()) : text
+        return symbols.first { $0.name == text }?.address ?? UInt16(hex, radix: 16)
+    }
 }
 
 /// The one owner of the machine. Being an actor keeps emulation off the main thread.
@@ -45,8 +58,10 @@ public actor Emulator {
         s.instructionAddress = machine.instructionAddress
         s.listing = machine.disassembly(from: s.instructionAddress, count: 16)
         s.breakpoints = machine.breakpoints
+        s.symbols = machine.symbols
         s.stoppedAt = stoppedAt
-        s.trace = machine.trace
+        // Left out of a run: a table replacing 200 rows at screen rate stalls the UI.
+        s.trace = isRunning ? [] : machine.trace
         s.lines = machine.lines
         return s
     }
@@ -63,9 +78,9 @@ public actor Emulator {
         return snapshot()
     }
 
-    public func load(_ bytes: [UInt8], at address: UInt16) -> Snapshot {
+    public func load(_ bytes: [UInt8], at address: UInt16, symbols: [Symbol] = []) -> Snapshot {
         viewedPage = UInt8(address >> 8)
-        return perform { try $0.load(bytes, at: address) }
+        return perform { try $0.load(bytes, at: address, symbols: symbols) }
     }
 
     public func reset() -> Snapshot { perform { try $0.reset() } }

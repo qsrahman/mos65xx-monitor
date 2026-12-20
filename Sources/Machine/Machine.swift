@@ -16,6 +16,8 @@ public struct Instruction: Sendable, Equatable, Identifiable {
     public let address: UInt16
     public let bytes: [UInt8]
     public let text: String
+    /// The name of this address, if the source gave it one.
+    public let label: String?
 }
 
 /// One traced cycle: the bus access and the CPU after it.
@@ -78,6 +80,8 @@ public final class Machine {
     public private(set) var lines = Lines()
     /// Kept across loads and resets.
     public var breakpoints: Set<UInt16> = []
+    /// The names for the loaded program's addresses; empty for a raw binary.
+    public private(set) var symbols: [Symbol] = []
     /// A ring of the latest cycles; `traceNext` is the oldest once it is full.
     private var records: [m6502_trace_t] = []
     private var traceNext = 0
@@ -131,7 +135,7 @@ public final class Machine {
     }
 
     /// Clears the machine, loads `bytes` at `address`, points the reset vector there and resets.
-    public func load(_ bytes: [UInt8], at address: UInt16) throws {
+    public func load(_ bytes: [UInt8], at address: UInt16, symbols: [Symbol] = []) throws {
         let start = Int(address)
         guard start + bytes.count <= memory.count else {
             throw MachineError.doesNotFit(size: bytes.count, address: address)
@@ -143,6 +147,7 @@ public final class Machine {
         initializeCPU()
         // A freshly initialized CPU has its lines released and RDY high.
         lines = Lines()
+        self.symbols = symbols
         records = []
         traceNext = 0
         lastCycle = nil
@@ -245,6 +250,7 @@ public final class Machine {
     /// `count` instructions in address order from `start`.
     public func disassembly(from start: UInt16, count: Int) -> [Instruction] {
         var address = start
+        let names = Dictionary(symbols.map { ($0.address, $0.name) }, uniquingKeysWith: { first, _ in first })
         return (0..<count).map { _ in
             var text = [CChar](repeating: 0, count: Int(M6502_DISASSEMBLY_SIZE))
             var length: UInt8 = 0
@@ -253,7 +259,15 @@ public final class Machine {
             let bytes = (0..<UInt16(length)).map { memory[Int(address &+ $0)] }
             defer { address &+= UInt16(length) }
             let line = text.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-            return Instruction(address: address, bytes: bytes, text: line)
+            // Operands take their names; an immediate value is a number, not an address.
+            let named = line.replacing(/(#?)\$([0-9A-F]{4}|[0-9A-F]{2})/) { match in
+                if match.1.isEmpty, let name = UInt16(match.2, radix: 16).flatMap({ names[$0] }) {
+                    name
+                } else {
+                    String(match.0)
+                }
+            }
+            return Instruction(address: address, bytes: bytes, text: named, label: names[address])
         }
     }
 

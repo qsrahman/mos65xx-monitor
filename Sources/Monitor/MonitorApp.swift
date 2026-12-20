@@ -86,12 +86,12 @@ final class Model {
         return address
     }
 
-    func load(_ bytes: [UInt8], at address: UInt16) {
+    func load(_ bytes: [UInt8], at address: UInt16, symbols: [Symbol] = []) {
         error = nil
         page = UInt8(address >> 8)
         Task {
             await stop()
-            snapshot = await emulator.load(bytes, at: address)
+            snapshot = await emulator.load(bytes, at: address, symbols: symbols)
         }
     }
 

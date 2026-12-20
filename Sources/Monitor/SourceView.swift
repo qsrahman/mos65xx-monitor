@@ -166,7 +166,7 @@ struct SourceView: View {
                 show(
                     assembly.warnings,
                     status: String(format: "Loaded %d bytes at $%04X", assembly.bytes.count, address))
-                model.load(assembly.bytes, at: address)
+                model.load(assembly.bytes, at: address, symbols: assembly.symbols)
             case let .failure(AssemblyError.failed(found)):
                 show(found, status: "Assembly failed. Nothing was loaded.")
                 if let line = found.first(where: { $0.file == nil && $0.isError })?.line {

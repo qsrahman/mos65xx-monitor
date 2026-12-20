@@ -16,8 +16,21 @@ public struct SourceProblem: Sendable, Equatable {
     }
 }
 
+/// A name the source gives to an address.
+public struct Symbol: Sendable, Equatable {
+    public let name: String
+    public let address: UInt16
+
+    public init(name: String, address: UInt16) {
+        self.name = name
+        self.address = address
+    }
+}
+
 public struct Assembly: Sendable {
     public let bytes: [UInt8]
+    /// Where one address has several names, the one to show comes first.
+    public let symbols: [Symbol]
     public let warnings: [SourceProblem]
 }
 
@@ -64,19 +77,24 @@ public struct Assembler: Sendable {
         defer { try? FileManager.default.removeItem(at: work) }
         try source.write(to: work.appending(path: Self.sourceName), atomically: true, encoding: .utf8)
 
-        var options = ["-o", "main.o"]
+        var options = ["-g", "-o", "main.o"]
         if let includeDirectory {
             options += ["-I", includeDirectory.path, "--bin-include-dir", includeDirectory.path]
         }
         var problems = try run(ca65, options + [Self.sourceName], in: work)
         problems += try run(
-            ld65, ["-t", "none", "-S", String(format: "$%04X", address), "-o", "main.bin", "main.o"], in: work)
+            ld65,
+            [
+                "-t", "none", "-S", String(format: "$%04X", address), "--dbgfile", "main.dbg",
+                "-o", "main.bin", "main.o",
+            ], in: work)
+        let debug = try String(contentsOf: work.appending(path: "main.dbg"), encoding: .utf8)
 
         let bytes = [UInt8](try Data(contentsOf: work.appending(path: "main.bin")))
         guard !bytes.isEmpty else {
             throw AssemblyError.failed([SourceProblem(message: "The source produces no bytes.")])
         }
-        return Assembly(bytes: bytes, warnings: problems)
+        return Assembly(bytes: bytes, symbols: Self.symbols(in: debug), warnings: problems)
     }
 
     private func tool(_ name: String) throws -> URL {
@@ -112,6 +130,30 @@ public struct Assembler: Sendable {
                     : problems)
         }
         return problems
+    }
+
+    /// Reads the labels and constants from an ld65 debug file. A constant below $100 is left out:
+    /// it is more often a count or a character than a zero page address.
+    static func symbols(in debug: String) -> [Symbol] {
+        let symbol = /^sym\t.*?name="([^"]+)".*?,val=0x([0-9A-F]+),.*?type=(lab|equ)/
+        var used: [Symbol] = []
+        var unused: [Symbol] = []
+        for line in debug.split(separator: "\n") {
+            guard let match = line.firstMatch(of: symbol),
+                let address = UInt16(match.2, radix: 16),
+                match.3 == "lab" || address > 0xFF
+            else {
+                continue
+            }
+            let found = Symbol(name: String(match.1), address: address)
+            // A name the code refers to is the better one to show.
+            if line.contains(",ref=") {
+                used.append(found)
+            } else {
+                unused.append(found)
+            }
+        }
+        return used + unused
     }
 
     /// ca65 writes "file(line): Error: text" (newer versions "file:line:"). ld65 names unresolved
