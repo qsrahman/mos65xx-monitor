@@ -3,9 +3,19 @@ import Machine
 import SwiftUI
 import UniformTypeIdentifiers
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var document: SourceDocument?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        document?.mayDiscard() ?? true ? .terminateNow : .terminateCancel
+    }
+}
+
 @main
 struct MonitorApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model = Model()
+    @State private var document = SourceDocument()
 
     init() {
         // Without this, `swift run` starts a process with no window focus or Dock icon.
@@ -14,13 +24,17 @@ struct MonitorApp: App {
 
     var body: some Scene {
         Window("M6502 Monitor", id: "main") {
-            ContentView(model: model)
+            ContentView(model: model, document: document)
                 .task {
+                    delegate.document = document
                     NSApplication.shared.activate()
-                    await model.start()
                 }
         }
         .windowResizability(.contentSize)
+        Window("Source", id: "source") {
+            SourceView(model: model, document: document)
+        }
+        .defaultSize(width: 720, height: 640)
     }
 }
 
@@ -34,26 +48,33 @@ final class Model {
     var error: String?
     private let emulator = Emulator()
 
-    /// Shows the initial state and loads the file named on the command line, if any.
     func start() async {
         snapshot = await emulator.snapshot()
-        if let path = CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-") }) {
-            load(URL(fileURLWithPath: path))
+    }
+
+    /// The load address as typed, or nil with an error shown.
+    func address() -> UInt16? {
+        let address = UInt16(loadAddress, radix: 16)
+        if address == nil {
+            error = "The load address must be hexadecimal, 0000 to FFFF."
         }
+        return address
+    }
+
+    func load(_ bytes: [UInt8], at address: UInt16) {
+        error = nil
+        pageText = hex(UInt8(address >> 8))
+        apply { await $0.load(bytes, at: address) }
     }
 
     func load(_ url: URL) {
-        guard let address = UInt16(loadAddress, radix: 16) else {
-            error = "The load address must be hexadecimal, 0000 to FFFF."
+        guard let address = address() else {
             return
         }
         do {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let bytes = [UInt8](try Data(contentsOf: url))
-            error = nil
-            pageText = hex(UInt8(address >> 8))
-            apply { await $0.load(bytes, at: address) }
+            load([UInt8](try Data(contentsOf: url)), at: address)
         } catch {
             self.error = error.localizedDescription
         }
@@ -112,6 +133,8 @@ final class Model {
 
 struct ContentView: View {
     @Bindable var model: Model
+    let document: SourceDocument
+    @Environment(\.openWindow) private var openWindow
     @State private var choosingFile = false
 
     private var snapshot: Snapshot { model.snapshot }
@@ -145,10 +168,25 @@ struct ContentView: View {
                 model.load(url)
             }
         }
+        .task {
+            await model.start()
+            // A file named on the command line: source opens in the editor, anything else loads.
+            if let path = CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-") }) {
+                let url = URL(fileURLWithPath: path)
+                if url.pathExtension == "s" {
+                    document.open(url)
+                    openWindow(id: "source")
+                } else {
+                    model.load(url)
+                }
+            }
+        }
     }
 
     private var controls: some View {
         HStack {
+            Button("Source…") { openWindow(id: "source") }
+                .keyboardShortcut("e")
             Button("Load…") { choosingFile = true }
             Text("at $")
             TextField("8000", text: $model.loadAddress).frame(width: 60)
