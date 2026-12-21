@@ -57,6 +57,9 @@ struct MachineCommands: Commands {
             Button("Step Instruction") { model.apply { await $0.stepInstruction() } }
                 .keyboardShortcut("k")
                 .disabled(model.snapshot.isRunning)
+            Button("Step Over") { model.stepOver() }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+                .disabled(model.snapshot.isRunning)
             Button(model.snapshot.isRunning ? "Pause" : "Run") { model.toggleRun() }
                 .keyboardShortcut("r")
         }
@@ -75,6 +78,13 @@ final class Model {
 
     func start() async {
         snapshot = await emulator.snapshot()
+    }
+
+    /// An address typed as a label or in hexadecimal, or nil with an error shown.
+    func resolve(_ text: String) -> UInt16? {
+        let address = snapshot.address(for: text)
+        error = address == nil ? "An address is a label or hexadecimal, 0000 to FFFF." : nil
+        return address
     }
 
     /// The load address as typed, or nil with an error shown.
@@ -109,17 +119,40 @@ final class Model {
     }
 
     func apply(_ action: @escaping @Sendable (Emulator) async -> Snapshot) {
+        error = nil
         Task { snapshot = await action(emulator) }
     }
 
     func toggleRun() {
+        error = nil
         if snapshot.isRunning {
             runTask?.cancel()
         } else {
-            runTask = Task {
-                await emulator.run { [weak self] next in
-                    await MainActor.run { self?.snapshot = next }
-                }
+            start()
+        }
+    }
+
+    /// Runs past a subroutine call, or takes one step if the instruction is not a call.
+    func stepOver() {
+        error = nil
+        Task {
+            if let target = await emulator.stepOverTarget() {
+                start(until: target)
+            } else {
+                snapshot = await emulator.stepInstruction()
+            }
+        }
+    }
+
+    func run(to address: UInt16) {
+        error = nil
+        start(until: RunTarget(address: address))
+    }
+
+    private func start(until target: RunTarget? = nil) {
+        runTask = Task {
+            await emulator.run(until: target) { [weak self] next in
+                await MainActor.run { self?.snapshot = next }
             }
         }
     }

@@ -8,7 +8,7 @@ swift run Monitor Samples/hello.bin   # run from the terminal
 swift test                            # machine tests, no UI
 ```
 
-The toolbar and the **Machine** menu load a raw binary (⌘L), reset (⇧⌘R), step one clock cycle (⌘J) or one instruction (⌘K), and run or pause (⌘R). Loading clears memory, points the reset vector at the load address and resets.
+The toolbar and the **Machine** menu load a raw binary (⌘L), reset (⇧⌘R), step one clock cycle (⌘J) or one instruction (⌘K), step over a subroutine call (⇧⌘K), and run or pause (⌘R). Loading clears memory, points the reset vector at the load address and resets.
 
 ## Writing programs
 
@@ -18,12 +18,14 @@ This needs cc65 (`brew install cc65`), found on `PATH` or in `/opt/homebrew/bin`
 
 ## Debugging
 
-- **Disassembly** starts at the current instruction. Click a line's circle, double-click the line, or use **Break at** to set a breakpoint by label or hexadecimal address. On reassembly, a breakpoint on a label moves with it, and goes if the label does; others stay at their address. A run stops after the opcode fetch at a breakpoint.
+- **Disassembly** starts at the current instruction. Click a line's circle, double-click the line, or use **Break at** to set a breakpoint by label or hexadecimal address. On reassembly, a breakpoint on a label moves with it, and goes if the label does; others stay at their address. A run stops after the opcode fetch at a breakpoint. **Step Over** runs a `JSR` to its return, however deep the subroutine goes, and is an ordinary step for any other instruction; right-click a line and choose **Run to Here** to run to it without a breakpoint.
+- **Show at** lists code from a label or hexadecimal address, until the machine next moves or you choose **Follow PC**.
 - **Labels** from an assembled program appear in the disassembly and in place of operand addresses. Constants show too if they are above `$FF`. A raw binary has none.
-- **Cycle trace** lists the last 200 bus cycles, newest first, with the registers after each. It fills in when a run stops. The bar along the bottom shows whether the machine is running and any error.
+- **Memory** shows one 256-byte page. Step through pages, jump to the program counter's page (**PC**) or the stack (**SP**), or type a label or address in **Go to**. The terminal and memory panels share a divider you can drag.
+- **Cycle trace** lists the last 200 bus cycles, newest first, with the registers after each. It fills in when a run stops. Select rows (⌘A for all) and copy them (⌘C) to paste them oldest first in the core's own one-line format. The bar along the bottom shows whether the machine is running and any error.
 - **IRQ**, **NMI** and **RDY** drive the input lines. IRQ is a level and NMI acts when it is switched on. With RDY off, a step runs a single held cycle. Loading releases all three.
 
-`Samples/interrupts.bin` installs handlers that print `I` and `N`.
+`Samples/interrupts.bin` installs handlers that print `I` and `N`. `Samples/subroutine.s` prints through a `JSR`, to try Step Over on.
 
 ## The machine
 

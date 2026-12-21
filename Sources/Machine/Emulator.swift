@@ -16,6 +16,8 @@ public struct Snapshot: Sendable, Equatable {
     public var trace: [TraceEntry] = []
     public var lines = Lines()
     public var message: String?
+    /// False while the listing shows code somewhere other than at the program counter.
+    public var isFollowing = true
 
     public init() {}
 
@@ -24,9 +26,9 @@ public struct Snapshot: Sendable, Equatable {
         symbols.first { $0.address == address }?.name ?? String(format: "$%04X", address)
     }
 
-    /// Where a breakpoint typed as a label or a hexadecimal address goes. A label wins, so
-    /// "$add" is how to mean the address when both fit.
-    public func breakpointAddress(for text: String) -> UInt16? {
+    /// Where an address typed as a label or in hexadecimal goes. A label wins, so "$add" is how to
+    /// mean the address when both fit.
+    public func address(for text: String) -> UInt16? {
         let hex = text.hasPrefix("$") ? String(text.dropFirst()) : text
         return symbols.first { $0.name == text }?.address ?? UInt16(hex, radix: 16)
     }
@@ -42,6 +44,8 @@ public actor Emulator {
     private var message: String?
     private var isRunning = false
     private var stoppedAt: UInt16?
+    /// Where the listing starts when it is not following the program counter.
+    private var listingStart: UInt16?
 
     public init() {}
 
@@ -56,7 +60,8 @@ public actor Emulator {
         s.isRunning = isRunning
         s.message = message
         s.instructionAddress = machine.instructionAddress
-        s.listing = machine.disassembly(from: s.instructionAddress, count: 16)
+        s.listing = machine.disassembly(from: listingStart ?? s.instructionAddress, count: 16)
+        s.isFollowing = listingStart == nil
         s.breakpoints = machine.breakpoints
         s.symbols = machine.symbols
         s.stoppedAt = stoppedAt
@@ -70,6 +75,7 @@ public actor Emulator {
         do {
             message = nil
             stoppedAt = nil
+            listingStart = nil
             try action(machine)
         } catch {
             message = "\(error)"
@@ -86,7 +92,25 @@ public actor Emulator {
     public func reset() -> Snapshot { perform { try $0.reset() } }
     public func stepCycle() -> Snapshot { perform { try $0.tick() } }
     public func stepInstruction() -> Snapshot { perform { try $0.stepInstruction() } }
-    public func type(_ bytes: [UInt8]) -> Snapshot { perform { $0.type(bytes) } }
+
+    public func type(_ bytes: [UInt8]) -> Snapshot {
+        machine.type(bytes)
+        return snapshot()
+    }
+
+    /// Lists code from `address` until the machine next moves.
+    public func showCode(at address: UInt16) -> Snapshot {
+        listingStart = address
+        return snapshot()
+    }
+
+    public func followProgramCounter() -> Snapshot {
+        listingStart = nil
+        return snapshot()
+    }
+
+    /// What a step over runs to, or nil if the next instruction is not a subroutine call.
+    public func stepOverTarget() -> RunTarget? { machine.stepOverTarget }
 
     public func set(_ lines: Lines) -> Snapshot {
         machine.set(lines)
@@ -105,14 +129,15 @@ public actor Emulator {
         return snapshot()
     }
 
-    /// Runs until the calling task is cancelled, a breakpoint or a failure, reporting after each
-    /// batch and once more when it stops.
-    public func run(update: @Sendable (Snapshot) async -> Void) async {
+    /// Runs until the calling task is cancelled, a breakpoint, `target` or a failure, reporting
+    /// after each batch and once more when it stops.
+    public func run(until target: RunTarget? = nil, update: @Sendable (Snapshot) async -> Void) async {
         isRunning = true
         message = nil
         stoppedAt = nil
+        listingStart = nil
         while isRunning && !Task.isCancelled {
-            await update(runBatch())
+            await update(runBatch(until: target))
             // Cancellation ends the sleep early, and then the loop.
             try? await Task.sleep(for: .milliseconds(16))
         }
@@ -120,9 +145,9 @@ public actor Emulator {
         await update(snapshot())
     }
 
-    private func runBatch() -> Snapshot {
+    private func runBatch(until target: RunTarget?) -> Snapshot {
         var hit: UInt16?
-        let result = perform { hit = try $0.run(cycles: Self.batch) }
+        let result = perform { hit = try $0.run(cycles: Self.batch, until: target) }
         guard let hit else {
             return result
         }

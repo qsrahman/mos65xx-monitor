@@ -147,3 +147,75 @@ private actor Updates {
     #expect(!stopped.isRunning && stopped.stoppedAt == 0x800E && stopped.instructionAddress == 0x800E)
     #expect(await emulator.stepInstruction().stoppedAt == nil)
 }
+
+// JSR $8008; LDA #$42; JMP *; then the subroutine: INX; INX; RTS.
+private let subroutineCall: [UInt8] = [
+    0x20, 0x08, 0x80, 0xA9, 0x42, 0x4C, 0x05, 0x80, 0xE8, 0xE8, 0x60,
+]
+
+@Test func aStepOverRunsASubroutineToItsReturn() throws {
+    let machine = Machine()
+    try machine.load(subroutineCall, at: 0x8000)
+    let target = try #require(machine.stepOverTarget)
+    #expect(target == RunTarget(address: 0x8003, minimumSP: 0xFD))
+    #expect(try machine.run(cycles: 1000, until: target) == 0x8003)
+    #expect(machine.registers.x == 2 && machine.registers.a == 0 && machine.registers.sp == 0xFD)
+    // LDA is no call, so a step over of it is an ordinary step.
+    #expect(machine.stepOverTarget == nil)
+}
+
+// JSR $8006; JMP *; then a subroutine that calls itself until X is 3, so that $800E is reached
+// three times, from deeper and deeper in the stack: INX; CPX #3; BCS $800E; JSR $8006; RTS.
+private let recursion: [UInt8] = [
+    0x20, 0x06, 0x80, 0x4C, 0x03, 0x80, 0xE8, 0xE0, 0x03, 0xB0, 0x03, 0x20, 0x06, 0x80, 0x60,
+]
+
+@Test func aStepOverIgnoresTheSameAddressDeeperInTheStack() throws {
+    /// Steps over the subroutine's own call at $800B, with or without the stack check.
+    func run(unwinding: Bool) throws -> (cycles: UInt64, sp: UInt8) {
+        let machine = Machine()
+        try machine.load(recursion, at: 0x8000)
+        machine.breakpoints = [0x800B]
+        #expect(try machine.run(cycles: 1000) == 0x800B)
+        machine.breakpoints = []
+        let call = try #require(machine.stepOverTarget)
+        #expect(call.address == 0x800E)
+        let target = RunTarget(address: call.address, minimumSP: unwinding ? call.minimumSP : 0)
+        #expect(try machine.run(cycles: 1000, until: target) == 0x800E)
+        return (machine.cycles, machine.registers.sp)
+    }
+    let anywhere = try run(unwinding: false)
+    let overTheCall = try run(unwinding: true)
+    #expect(overTheCall.cycles > anywhere.cycles)
+    #expect(overTheCall.sp > anywhere.sp)  // the stack has unwound to where the call began
+}
+
+@Test func theTraceCarriesTheCoresOwnText() throws {
+    let machine = Machine()
+    try machine.load(sample(), at: 0x8000)
+    try machine.stepInstruction()
+    let trace = machine.trace
+    #expect(trace.allSatisfy { !$0.text.isEmpty })
+    #expect(Set(trace.map(\.text)).count == trace.count)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRunStopsAtAnAddressThatIsNoBreakpoint() async throws {
+    let emulator = Emulator()
+    _ = await emulator.load(try sample(), at: 0x8000)
+    await emulator.run(until: RunTarget(address: 0x800E)) { _ in }
+    let stopped = await emulator.snapshot()
+    #expect(stopped.stoppedAt == 0x800E && stopped.breakpoints.isEmpty && !stopped.isRunning)
+}
+
+@Test func theListingCanShowOtherCodeUntilTheMachineMoves() async throws {
+    let emulator = Emulator()
+    _ = await emulator.load(try sample(), at: 0x8000)
+    let elsewhere = await emulator.showCode(at: 0x8008)
+    #expect(elsewhere.listing.first?.address == 0x8008 && !elsewhere.isFollowing)
+    #expect(await emulator.toggleBreakpoint(0x8008).isFollowing == false)
+    #expect(await emulator.type([0x41]).isFollowing == false)
+    let moved = await emulator.stepInstruction()
+    #expect(moved.isFollowing && moved.listing.first?.address == moved.instructionAddress)
+    #expect(await emulator.showCode(at: 0x8008).isFollowing == false)
+    #expect(await emulator.followProgramCounter().isFollowing)
+}

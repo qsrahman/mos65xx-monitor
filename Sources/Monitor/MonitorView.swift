@@ -12,7 +12,9 @@ struct MonitorView: View {
         if snapshot.isRunning {
             "Running"
         } else if let address = snapshot.stoppedAt {
-            "Stopped at breakpoint \(snapshot.name(of: address))"
+            snapshot.breakpoints.contains(address)
+                ? "Stopped at breakpoint \(snapshot.name(of: address))"
+                : "Stopped at \(snapshot.name(of: address))"
         } else {
             "Paused"
         }
@@ -95,6 +97,9 @@ struct MonitorView: View {
             }
             .disabled(snapshot.isRunning)
             .help("Step one instruction (⌘K)")
+            Button("Step Over", systemImage: "arrow.uturn.forward") { model.stepOver() }
+                .disabled(snapshot.isRunning)
+                .help("Run a subroutine call to its return, or step (⇧⌘K)")
             Button(
                 snapshot.isRunning ? "Pause" : "Run",
                 systemImage: snapshot.isRunning ? "pause.fill" : "play.fill"
@@ -144,6 +149,7 @@ struct LoadAddressField: View {
 private struct MachinePane: View {
     @Bindable var model: Model
     @State private var keys = ""
+    @State private var goText = ""
 
     private var snapshot: Snapshot { model.snapshot }
 
@@ -166,8 +172,12 @@ private struct MachinePane: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
             }
-            GroupBox("Terminal: writes to $F001, reads from $F004") { terminal }
-            GroupBox("Memory") { memory }
+            VSplitView {
+                GroupBox("Terminal: writes to $F001, reads from $F004") { terminal }
+                    .frame(minHeight: 120)
+                GroupBox("Memory") { memory }
+                    .frame(minHeight: 240)
+            }
         }
         .padding(6)
     }
@@ -253,10 +263,20 @@ private struct MachinePane: View {
             MemoryRow(id: row, bytes: snapshot.memory[row * 16..<row * 16 + 16])
         }
         return VStack(alignment: .leading) {
-            Stepper(
-                String(format: "Page $%02X", model.page),
-                onIncrement: { show(page: model.page &+ 1) },
-                onDecrement: { show(page: model.page &- 1) })
+            HStack {
+                Stepper(
+                    String(format: "Page $%02X", model.page),
+                    onIncrement: { show(page: model.page &+ 1) },
+                    onDecrement: { show(page: model.page &- 1) })
+                Spacer()
+                Button("PC") { show(page: UInt8(snapshot.registers.pc >> 8)) }
+                    .help("Show the page of the program counter")
+                Button("SP") { show(page: 0x01) }
+                    .help("Show the stack page")
+                TextField("Go to label or $", text: $goText)
+                    .frame(width: 130)
+                    .onSubmit(go)
+            }
             Table(rows) {
                 TableColumn("Address") { row in
                     Text(String(format: "%02X%02X", snapshot.page, row.id * 16))
@@ -283,19 +303,29 @@ private struct MachinePane: View {
         model.page = page
         model.apply { await $0.view(page: page) }
     }
+
+    private func go() {
+        if let address = model.resolve(goText) {
+            goText = ""
+            show(page: UInt8(address >> 8))
+        }
+    }
 }
 
 /// Disassembly with breakpoints, and the cycle trace.
 private struct DebugPane: View {
     @Bindable var model: Model
     @State private var breakText = ""
+    @State private var showText = ""
     @State private var selection: UInt16?
+    @State private var traceSelection = Set<UInt64>()
 
     private var snapshot: Snapshot { model.snapshot }
 
     var body: some View {
         VSplitView {
             VStack(alignment: .leading) {
+                viewing
                 disassembly
                 breakpoints
             }
@@ -351,8 +381,26 @@ private struct DebugPane: View {
         .font(.body.monospaced())
         .contextMenu(forSelectionType: UInt16.self) { addresses in
             Button("Toggle Breakpoint") { addresses.forEach(toggle) }
+            if let address = addresses.first {
+                Button("Run to Here") { model.run(to: address) }
+                    .disabled(snapshot.isRunning)
+            }
         } primaryAction: { addresses in
             addresses.forEach(toggle)
+        }
+    }
+
+    private var viewing: some View {
+        HStack {
+            TextField("Show at label or $", text: $showText)
+                .frame(width: 160)
+                .onSubmit(showCode)
+            Button("Show", action: showCode)
+            Button("Follow PC", systemImage: "scope") {
+                model.apply { await $0.followProgramCounter() }
+            }
+            .disabled(snapshot.isFollowing)
+            .help("List code from the current instruction again")
         }
     }
 
@@ -378,7 +426,7 @@ private struct DebugPane: View {
 
     private var trace: some View {
         // Newest first, so the latest cycle stays in view.
-        Table(Array(snapshot.trace.reversed())) {
+        Table(Array(snapshot.trace.reversed()), selection: $traceSelection) {
             Group {
                 TableColumn("Cycle") { (entry: TraceEntry) in
                     Text(String(entry.cycle))
@@ -432,6 +480,8 @@ private struct DebugPane: View {
             }
         }
         .font(.caption.monospaced())
+        // ⌘A and ⌘C copy the selected cycles, oldest first, in the core's own format.
+        .copyable(snapshot.trace.filter { traceSelection.contains($0.id) }.map(\.text))
         .overlay {
             if snapshot.isRunning {
                 Text("Pause to see the trace").foregroundStyle(.secondary)
@@ -444,14 +494,19 @@ private struct DebugPane: View {
     }
 
     private func add() {
-        guard let address = snapshot.breakpointAddress(for: breakText) else {
-            model.error = "A breakpoint is a label or a hexadecimal address, 0000 to FFFF."
+        guard let address = model.resolve(breakText) else {
             return
         }
-        model.error = nil
         breakText = ""
         if !snapshot.breakpoints.contains(address) {
             toggle(address)
+        }
+    }
+
+    private func showCode() {
+        if let address = model.resolve(showText) {
+            showText = ""
+            model.apply { await $0.showCode(at: address) }
         }
     }
 }

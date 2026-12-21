@@ -54,6 +54,14 @@ struct SourceView: View {
     @State private var isAssembling = false
     @FocusState private var isEditing: Bool
 
+    init(model: Model, document: Binding<SourceFile>, folder: URL?) {
+        self.model = model
+        _document = document
+        self.folder = folder
+        // Set here, not after the view appears: a later change counts as an edit of the document.
+        _text = State(initialValue: AttributedString(document.wrappedValue.text))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Divider()
@@ -81,11 +89,12 @@ struct SourceView: View {
             }
         }
         .frame(minWidth: 620, minHeight: 440)
-        // The document changes underneath the editor on open, revert and undo.
-        .onChange(of: document.text, initial: true) {
+        // The document changes underneath the editor on revert and undo.
+        .onChange(of: document.text) {
             if String(text.characters) != document.text {
                 text = AttributedString(document.text)
-                selection = AttributedTextSelection()
+                // An empty selection would show as everything selected.
+                selection = AttributedTextSelection(insertionPoint: text.endIndex)
             }
         }
         .onChange(of: text) {

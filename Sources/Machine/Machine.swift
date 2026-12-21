@@ -29,6 +29,21 @@ public struct TraceEntry: Sendable, Equatable, Identifiable {
     public let registers: Registers
     public let opcode: UInt8
     public let step: UInt8
+    /// The core's own one-line format for this cycle, for copying.
+    public let text: String
+}
+
+/// Where a run stops besides at breakpoints: after the opcode fetch at `address`.
+public struct RunTarget: Sendable, Equatable {
+    public var address: UInt16
+    /// The stack pointer must be at least this. A step over sets it to the value before the call,
+    /// so that a recursive call reaching `address` deeper in the stack does not stop it early.
+    public var minimumSP: UInt8
+
+    public init(address: UInt16, minimumSP: UInt8 = 0) {
+        self.address = address
+        self.minimumSP = minimumSP
+    }
 }
 
 /// The input lines, as the host drives them. IRQ and NMI are asserted when true.
@@ -210,18 +225,31 @@ public final class Machine {
         while try tick() == M6502_TICK_PROGRESS, lastCycle?.isHeld == false {}
     }
 
-    /// Runs the given cycles, stopping after the opcode fetch at a breakpoint. Returns that address.
+    /// Runs the given cycles, stopping after the opcode fetch at a breakpoint or at `target`.
+    /// Returns that address.
     @discardableResult
-    public func run(cycles count: Int) throws -> UInt16? {
+    public func run(cycles count: Int, until target: RunTarget? = nil) throws -> UInt16? {
         for _ in 0..<count {
             try tick()
             if let cycle = lastCycle, cycle.isOpcodeFetch, !cycle.isHeld,
                 breakpoints.contains(cycle.address)
+                    || (cycle.address == target?.address && registers.sp >= target?.minimumSP ?? 0)
             {
                 return cycle.address
             }
         }
         return nil
+    }
+
+    /// What a step over runs to: the instruction after a `JSR`, once the subroutine has returned.
+    /// Nil for any other instruction, which a step over executes as an ordinary step.
+    public var stepOverTarget: RunTarget? {
+        let address = instructionAddress
+        let jsr: UInt8 = 0x20
+        guard memory[Int(address)] == jsr else {
+            return nil
+        }
+        return RunTarget(address: address &+ 3, minimumSP: registers.sp)
     }
 
     public func set(_ new: Lines) {
@@ -250,6 +278,9 @@ public final class Machine {
         return (records[traceNext...] + records[..<traceNext]).map { entry in
             let cycle = entry.cycle
             let r = entry.regs
+            var line = [CChar](repeating: 0, count: Int(M6502_TRACE_SIZE))
+            let error = withUnsafePointer(to: entry) { m6502_format_trace($0, &line, line.count) }
+            precondition(error == M6502_OK)
             return TraceEntry(
                 cycle: cycle.cycle,
                 bus: BusCycle(
@@ -257,7 +288,7 @@ public final class Machine {
                     isOpcodeFetch: cycle.sync, isHeld: cycle.held),
                 access: access[Int(cycle.access.rawValue)],
                 registers: Registers(a: r.a, x: r.x, y: r.y, sp: r.sp, p: r.p, pc: r.pc),
-                opcode: entry.opcode, step: entry.step)
+                opcode: entry.opcode, step: entry.step, text: line.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
         }
     }
 

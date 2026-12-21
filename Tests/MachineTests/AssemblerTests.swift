@@ -15,7 +15,7 @@ private func problems(_ source: String) throws -> [SourceProblem] {
     return []
 }
 
-@Test(arguments: ["hello", "interrupts"])
+@Test(arguments: ["hello", "interrupts", "subroutine"])
 func aSampleGoesFromSourceToTheSameBytes(name: String) throws {
     let source = try String(contentsOf: samples.appending(path: "\(name).s"), encoding: .utf8)
     let built = try Assembler().assemble(source, at: 0x8000, includeDirectory: nil)
@@ -105,10 +105,10 @@ func aSampleGoesFromSourceToTheSameBytes(name: String) throws {
 @Test func aBreakpointIsGivenByLabelOrAddress() {
     var snapshot = Snapshot()
     snapshot.symbols = [Symbol(name: "add", address: 0x8005)]
-    #expect(snapshot.breakpointAddress(for: "add") == 0x8005)
-    #expect(snapshot.breakpointAddress(for: "$add") == 0x0ADD)
-    #expect(snapshot.breakpointAddress(for: "8000") == 0x8000)
-    #expect(snapshot.breakpointAddress(for: "missing") == nil)
+    #expect(snapshot.address(for: "add") == 0x8005)
+    #expect(snapshot.address(for: "$add") == 0x0ADD)
+    #expect(snapshot.address(for: "8000") == 0x8000)
+    #expect(snapshot.address(for: "missing") == nil)
     #expect(snapshot.name(of: 0x8005) == "add" && snapshot.name(of: 0x8006) == "$8006")
 }
 
