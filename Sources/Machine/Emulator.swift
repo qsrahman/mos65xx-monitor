@@ -13,6 +13,9 @@ public struct Snapshot: Sendable, Equatable {
     public var symbols: [Symbol] = []
     /// The breakpoint that ended the last run.
     public var stoppedAt: UInt16?
+    /// The watched access that ended the last run.
+    public var stoppedByWatch: WatchHit?
+    public var watchpoints: [UInt16: WatchKind] = [:]
     public var trace: [TraceEntry] = []
     public var lines = Lines()
     public var message: String?
@@ -46,6 +49,7 @@ public actor Emulator {
     private var message: String?
     private var isRunning = false
     private var stoppedAt: UInt16?
+    private var stoppedByWatch: WatchHit?
     /// Where the listing starts when it is not following the program counter.
     private var listingStart: UInt16?
 
@@ -67,6 +71,8 @@ public actor Emulator {
         s.breakpoints = machine.breakpoints
         s.symbols = machine.symbols
         s.stoppedAt = stoppedAt
+        s.stoppedByWatch = stoppedByWatch
+        s.watchpoints = machine.watchpoints
         // Left out of a run: a table replacing 200 rows at screen rate stalls the UI.
         s.trace = isRunning ? [] : machine.trace
         s.lines = machine.lines
@@ -78,6 +84,7 @@ public actor Emulator {
         do {
             message = nil
             stoppedAt = nil
+            stoppedByWatch = nil
             listingStart = nil
             try action(machine)
         } catch {
@@ -142,6 +149,12 @@ public actor Emulator {
         return snapshot()
     }
 
+    /// Watches an address for reads, writes or both; a nil kind stops watching it.
+    public func watch(_ address: UInt16, _ kind: WatchKind?) -> Snapshot {
+        machine.watchpoints[address] = kind
+        return snapshot()
+    }
+
     public func view(page: UInt8) -> Snapshot {
         viewedPage = page
         return snapshot()
@@ -153,6 +166,7 @@ public actor Emulator {
         isRunning = true
         message = nil
         stoppedAt = nil
+        stoppedByWatch = nil
         listingStart = nil
         while isRunning && !Task.isCancelled {
             await update(runBatch(until: target))
@@ -164,12 +178,13 @@ public actor Emulator {
     }
 
     private func runBatch(until target: RunTarget?) -> Snapshot {
-        var hit: UInt16?
-        let result = perform { hit = try $0.run(cycles: Self.batch, until: target) }
-        guard let hit else {
-            return result
+        var stop: Stop?
+        let result = perform { stop = try $0.run(cycles: Self.batch, until: target) }
+        switch stop {
+        case let .address(address): stoppedAt = address
+        case let .watch(hit): stoppedByWatch = hit
+        case nil: return result
         }
-        stoppedAt = hit
         isRunning = false
         return snapshot()
     }

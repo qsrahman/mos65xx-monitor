@@ -11,6 +11,12 @@ struct MonitorView: View {
     private var status: String {
         if snapshot.isRunning {
             "Running"
+        } else if let hit = snapshot.stoppedByWatch {
+            String(
+                format: "Stopped: %@ of %@ ($%02X) by %@", hit.isWrite ? "write" : "read",
+                snapshot.name(of: hit.address), hit.value,
+                hit.instruction.map { "the instruction at " + snapshot.name(of: $0) }
+                    ?? "an interrupt or reset")
         } else if let address = snapshot.stoppedAt {
             snapshot.breakpoints.contains(address)
                 ? "Stopped at breakpoint \(snapshot.name(of: address))"
@@ -23,7 +29,7 @@ struct MonitorView: View {
     private var statusImage: String {
         if snapshot.isRunning {
             "play.fill"
-        } else if snapshot.stoppedAt != nil {
+        } else if snapshot.stoppedAt != nil || snapshot.stoppedByWatch != nil {
             "circle.fill"
         } else {
             "pause.fill"
@@ -372,6 +378,8 @@ private struct DebugPane: View {
     @Bindable var model: Model
     @State private var breakText = ""
     @State private var showText = ""
+    @State private var watchText = ""
+    @State private var watchKind = WatchKind.write
     @State private var selection: UInt16?
     @State private var traceSelection = Set<UInt64>()
 
@@ -383,6 +391,7 @@ private struct DebugPane: View {
                 viewing
                 disassembly
                 breakpoints
+                watchpoints
             }
             .padding(6)
             .frame(minHeight: 320)
@@ -479,6 +488,37 @@ private struct DebugPane: View {
         }
     }
 
+    private var watchpoints: some View {
+        HStack {
+            TextField("Watch label or $", text: $watchText)
+                .frame(width: 160)
+                .onSubmit(addWatch)
+            Picker("Stop on", selection: $watchKind) {
+                ForEach(WatchKind.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help("What stops a run: the program's reads of the address, its writes, or either")
+            Button("Add", action: addWatch)
+                .help("Stop a run after the instruction that reads or writes the address")
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(snapshot.watchpoints.keys.sorted(), id: \.self) { address in
+                        let kind = snapshot.watchpoints[address]
+                        Button(
+                            "\(kind?.letters ?? "") \(snapshot.name(of: address))",
+                            systemImage: "xmark.circle"
+                        ) {
+                            model.apply { await $0.watch(address, nil) }
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
     private var trace: some View {
         // Newest first, so the latest cycle stays in view.
         Table(Array(snapshot.trace.reversed()), selection: $traceSelection) {
@@ -561,6 +601,15 @@ private struct DebugPane: View {
         if !snapshot.breakpoints.contains(address) {
             toggle(address)
         }
+    }
+
+    private func addWatch() {
+        guard let address = model.resolve(watchText) else {
+            return
+        }
+        watchText = ""
+        let kind = watchKind
+        model.apply { await $0.watch(address, kind) }
     }
 
     private func showCode() {

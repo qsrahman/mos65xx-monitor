@@ -36,6 +36,53 @@ public struct TraceEntry: Sendable, Equatable, Identifiable {
     public let instruction: String?
 }
 
+/// What a watchpoint reacts to.
+public enum WatchKind: String, Sendable, CaseIterable, Identifiable {
+    case read = "Read"
+    case write = "Write"
+    case access = "Read or write"
+
+    public var id: String { rawValue }
+
+    /// A short form for lists.
+    public var letters: String {
+        switch self {
+        case .read: "R"
+        case .write: "W"
+        case .access: "RW"
+        }
+    }
+
+    /// Whether an access is one this kind reacts to. Reads of the program's own bytes (opcode and
+    /// operand fetches) and dummy reads are not the program reading data, so they do not count; a
+    /// breakpoint is how to stop at code.
+    func matches(isWrite: Bool, access: m6502_access_kind_t) -> Bool {
+        if isWrite {
+            return self != .read
+        }
+        return self != .write
+            && (access == M6502_ACCESS_DATA || access == M6502_ACCESS_STACK
+                || access == M6502_ACCESS_VECTOR)
+    }
+}
+
+/// The access that stopped a run at a watchpoint.
+public struct WatchHit: Sendable, Equatable {
+    public let address: UInt16
+    public let isWrite: Bool
+    public let value: UInt8
+    /// The instruction that made the access; nil for a reset or an interrupt entry.
+    public let instruction: UInt16?
+}
+
+/// Why `run` stopped.
+public enum Stop: Sendable, Equatable {
+    /// After the opcode fetch at a breakpoint or a run target.
+    case address(UInt16)
+    /// At the end of an instruction that touched a watched address.
+    case watch(WatchHit)
+}
+
 /// Where a run stops besides at breakpoints: after the opcode fetch at `address`.
 public struct RunTarget: Sendable, Equatable {
     public var address: UInt16
@@ -71,7 +118,6 @@ public enum MachineError: Error, Equatable, CustomStringConvertible {
     case doesNotFit(size: Int, address: UInt16)
     case jammed
     case midInstruction
-    case invalidRegisters
 
     public var description: String {
         switch self {
@@ -81,8 +127,6 @@ public enum MachineError: Error, Equatable, CustomStringConvertible {
             "The CPU is jammed by a JAM opcode. Reset to continue."
         case .midInstruction:
             "Registers can be edited between instructions. Finish this instruction first."
-        case .invalidRegisters:
-            "The core does not accept those register values."
         }
     }
 }
@@ -104,6 +148,10 @@ public final class Machine {
     public private(set) var lines = Lines()
     /// Kept across loads and resets.
     public var breakpoints: Set<UInt16> = []
+    /// Addresses whose reads or writes stop a run, kept like the breakpoints.
+    public var watchpoints: [UInt16: WatchKind] = [:]
+    /// The first watched access of the instruction in progress, until a run reports it.
+    private var pendingWatch: WatchHit?
     /// The names for the loaded program's addresses; empty for a raw binary.
     public private(set) var symbols: [Symbol] = []
     /// A ring of the latest cycles; `traceNext` is the oldest once it is full.
@@ -178,7 +226,11 @@ public final class Machine {
         // A raw binary has no names to follow, so its breakpoints stay where they are.
         if !symbols.isEmpty {
             breakpoints = Set(breakpoints.compactMap { moved($0, to: symbols) })
+            watchpoints = Dictionary(
+                watchpoints.compactMap { address, kind in moved(address, to: symbols).map { ($0, kind) } },
+                uniquingKeysWith: { first, _ in first })
         }
+        pendingWatch = nil
         self.symbols = symbols
         records = []
         owners = []
@@ -213,25 +265,23 @@ public final class Machine {
         try stepInstruction()
     }
 
-    /// Whether the CPU is between instructions, where its registers can be set.
+    /// Whether the CPU is between instructions, where its registers can be set. Setting the
+    /// registers it has already is how to ask the core.
     public var canEditRegisters: Bool {
-        var snapshot = m6502_snapshot_t()
-        return m6502_get_snapshot(cpu, &snapshot) == M6502_OK && snapshot.step == 0
-            && !snapshot.jammed
+        var current = m6502_registers_t()
+        precondition(m6502_get_registers(cpu, &current) == M6502_OK)
+        return m6502_set_registers(cpu, &current) == M6502_OK
     }
 
-    /// Sets the registers. The core checks the values and takes them whole with the rest of its
-    /// state, so that only the registers change. Status bits U and B are not the caller's to set.
+    /// Sets the registers between instructions. The core leaves out the bits of P that are no
+    /// register bits, U and B.
     public func set(_ new: Registers) throws {
-        var snapshot = m6502_snapshot_t()
-        precondition(m6502_get_snapshot(cpu, &snapshot) == M6502_OK)
-        guard snapshot.step == 0, !snapshot.jammed else {
+        var registers = m6502_registers_t(a: new.a, x: new.x, y: new.y, sp: new.sp, pc: new.pc, p: new.p)
+        let error = m6502_set_registers(cpu, &registers)
+        guard error != M6502_ERROR_NOT_BETWEEN_INSTRUCTIONS else {
             throw MachineError.midInstruction
         }
-        snapshot.regs = m6502_registers_t(a: new.a, x: new.x, y: new.y, sp: new.sp, pc: new.pc, p: new.p)
-        guard m6502_set_snapshot(cpu, &snapshot) == M6502_OK else {
-            throw MachineError.invalidRegisters
-        }
+        precondition(error == M6502_OK)
     }
 
     /// Writes bytes into RAM from `address`. A write to the output address is not output, and an
@@ -260,6 +310,14 @@ public final class Machine {
             fetched = info.addr
         }
         record(&info)
+        // A held read repeats on the bus, but it is one access of the program.
+        if pendingWatch == nil, !info.held, let kind = watchpoints[info.addr],
+            kind.matches(isWrite: info.rw == M6502_BUS_WRITE, access: info.access)
+        {
+            pendingWatch = WatchHit(
+                address: info.addr, isWrite: info.rw == M6502_BUS_WRITE, value: info.data,
+                instruction: owner)
+        }
         if result != M6502_TICK_PROGRESS {
             owner = nil
         }
@@ -275,17 +333,23 @@ public final class Machine {
         while try tick() == M6502_TICK_PROGRESS, lastCycle?.isHeld == false {}
     }
 
-    /// Runs the given cycles, stopping after the opcode fetch at a breakpoint or at `target`.
-    /// Returns that address.
+    /// Runs the given cycles. It stops after the opcode fetch at a breakpoint or at `target`, or
+    /// at the end of the first instruction that touches a watched address, so that the machine is
+    /// left between instructions.
     @discardableResult
-    public func run(cycles count: Int, until target: RunTarget? = nil) throws -> UInt16? {
+    public func run(cycles count: Int, until target: RunTarget? = nil) throws -> Stop? {
+        pendingWatch = nil
         for _ in 0..<count {
-            try tick()
+            let result = try tick()
+            if let hit = pendingWatch, result != M6502_TICK_PROGRESS {
+                pendingWatch = nil
+                return .watch(hit)
+            }
             if let cycle = lastCycle, cycle.isOpcodeFetch, !cycle.isHeld,
                 breakpoints.contains(cycle.address)
                     || (cycle.address == target?.address && registers.sp >= target?.minimumSP ?? 0)
             {
-                return cycle.address
+                return .address(cycle.address)
             }
         }
         return nil

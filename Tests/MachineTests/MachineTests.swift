@@ -79,10 +79,10 @@ private actor Updates {
     let machine = Machine()
     try machine.load(sample(), at: 0x8000)
     machine.breakpoints = [0x8008]  // STA OUT, once per character
-    #expect(try machine.run(cycles: 1000) == 0x8008)
+    #expect(try machine.run(cycles: 1000) == .address(0x8008))
     #expect(machine.lastCycle == BusCycle(address: 0x8008, data: 0x8D, isWrite: false, isOpcodeFetch: true))
     #expect(machine.instructionAddress == 0x8008 && machine.output.isEmpty)
-    #expect(try machine.run(cycles: 1000) == 0x8008)
+    #expect(try machine.run(cycles: 1000) == .address(0x8008))
     #expect(text(machine.output) == "H")
 }
 
@@ -96,7 +96,7 @@ private actor Updates {
     try machine.stepInstruction()
     #expect(machine.cycles == cycles + 1 && machine.lastCycle?.isHeld == true)
     machine.set(Lines())
-    #expect(try machine.run(cycles: 5) == 0x8000)
+    #expect(try machine.run(cycles: 5) == .address(0x8000))
 }
 
 @Test func irqAndNmiReachTheirHandlers() throws {
@@ -158,7 +158,7 @@ private let subroutineCall: [UInt8] = [
     try machine.load(subroutineCall, at: 0x8000)
     let target = try #require(machine.stepOverTarget)
     #expect(target == RunTarget(address: 0x8003, minimumSP: 0xFD))
-    #expect(try machine.run(cycles: 1000, until: target) == 0x8003)
+    #expect(try machine.run(cycles: 1000, until: target) == .address(0x8003))
     #expect(machine.registers.x == 2 && machine.registers.a == 0 && machine.registers.sp == 0xFD)
     // LDA is no call, so a step over of it is an ordinary step.
     #expect(machine.stepOverTarget == nil)
@@ -176,12 +176,12 @@ private let recursion: [UInt8] = [
         let machine = Machine()
         try machine.load(recursion, at: 0x8000)
         machine.breakpoints = [0x800B]
-        #expect(try machine.run(cycles: 1000) == 0x800B)
+        #expect(try machine.run(cycles: 1000) == .address(0x800B))
         machine.breakpoints = []
         let call = try #require(machine.stepOverTarget)
         #expect(call.address == 0x800E)
         let target = RunTarget(address: call.address, minimumSP: unwinding ? call.minimumSP : 0)
-        #expect(try machine.run(cycles: 1000, until: target) == 0x800E)
+        #expect(try machine.run(cycles: 1000, until: target) == .address(0x800E))
         return (machine.cycles, machine.registers.sp)
     }
     let anywhere = try run(unwinding: false)
@@ -245,13 +245,13 @@ private let recursion: [UInt8] = [
     #expect(machine.registers.a == 0)
 }
 
-@Test func registersTheCoreRefusesChangeNothing() throws {
+@Test func theBitsOfPThatAreNoRegisterBitsAreDropped() throws {
     let machine = Machine()
     try machine.load([0xEA], at: 0x8000)
     let before = machine.registers
     var set = before
     set.p |= 0x10  // B is no register bit
-    #expect(throws: MachineError.invalidRegisters) { try machine.set(set) }
+    try machine.set(set)
     #expect(machine.registers == before)
 }
 
@@ -311,4 +311,59 @@ private let recursion: [UInt8] = [
     let stepped = await emulator.stepCycle()
     #expect(!stepped.canEditRegisters)
     #expect(await emulator.setRegisters(set).message != nil)
+}
+
+/// LDA #5, STA $0200, LDA $0200, INX, JMP $8008: a write, a read, then a loop.
+private let watched: [UInt8] = [0xA9, 0x05, 0x8D, 0x00, 0x02, 0xAD, 0x00, 0x02, 0xE8, 0x4C, 0x08, 0x80]
+
+@Test func aWriteWatchStopsAfterTheInstructionThatWrites() throws {
+    let machine = Machine()
+    try machine.load(watched, at: 0x8000)
+    machine.watchpoints[0x0200] = .write
+    let stop = try machine.run(cycles: 1000)
+    #expect(stop == .watch(WatchHit(address: 0x0200, isWrite: true, value: 5, instruction: 0x8002)))
+    // The STA has ended: PC is on the next instruction and registers can be edited.
+    #expect(machine.registers.pc == 0x8005 && machine.canEditRegisters)
+}
+
+@Test func aReadWatchIgnoresWritesAndCodeFetches() throws {
+    let machine = Machine()
+    try machine.load(watched, at: 0x8000)
+    // $8001 is only ever fetched as an operand, which is not the program reading data.
+    machine.watchpoints[0x8001] = .read
+    #expect(try machine.run(cycles: 200) == nil)
+    machine.watchpoints = [0x0200: .read]
+    try machine.load(watched, at: 0x8000)
+    let stop = try machine.run(cycles: 1000)
+    #expect(stop == .watch(WatchHit(address: 0x0200, isWrite: false, value: 5, instruction: 0x8005)))
+}
+
+@Test func aWatchOfBothKindsStopsAtTheFirstAccess() throws {
+    let machine = Machine()
+    try machine.load(watched, at: 0x8000)
+    machine.watchpoints[0x0200] = .access
+    let write = WatchHit(address: 0x0200, isWrite: true, value: 5, instruction: 0x8002)
+    let read = WatchHit(address: 0x0200, isWrite: false, value: 5, instruction: 0x8005)
+    #expect(try machine.run(cycles: 1000) == .watch(write))
+    #expect(try machine.run(cycles: 1000) == .watch(read))
+}
+
+@Test func watchpointsStayAcrossLoadsLikeBreakpoints() throws {
+    let machine = Machine()
+    machine.watchpoints[0x0200] = .write
+    try machine.load(watched, at: 0x8000)
+    #expect(machine.watchpoints == [0x0200: .write])
+    #expect(try machine.run(cycles: 1000) != nil)
+}
+
+@Test func theActorReportsTheWatchThatStoppedARun() async throws {
+    let emulator = Emulator()
+    _ = await emulator.load(watched, at: 0x8000)
+    #expect(await emulator.watch(0x0200, .write).watchpoints == [0x0200: .write])
+    await emulator.run { _ in }
+    let stopped = await emulator.snapshot()
+    #expect(stopped.stoppedByWatch?.address == 0x0200 && stopped.stoppedAt == nil && !stopped.isRunning)
+    let moved = await emulator.stepInstruction()
+    #expect(moved.stoppedByWatch == nil)
+    #expect(await emulator.watch(0x0200, nil).watchpoints.isEmpty)
 }
