@@ -31,6 +31,9 @@ public struct TraceEntry: Sendable, Equatable, Identifiable {
     public let step: UInt8
     /// The core's own one-line format for this cycle, for copying.
     public let text: String
+    /// The instruction this cycle belongs to, as it reads in memory now. Nil for the cycles of a
+    /// reset or an interrupt entry, which belong to no instruction.
+    public let instruction: String?
 }
 
 /// Where a run stops besides at breakpoints: after the opcode fetch at `address`.
@@ -67,6 +70,8 @@ public struct Registers: Sendable, Equatable {
 public enum MachineError: Error, Equatable, CustomStringConvertible {
     case doesNotFit(size: Int, address: UInt16)
     case jammed
+    case midInstruction
+    case invalidRegisters
 
     public var description: String {
         switch self {
@@ -74,6 +79,10 @@ public enum MachineError: Error, Equatable, CustomStringConvertible {
             String(format: "%d bytes do not fit between $%04X and $FFFF", size, address)
         case .jammed:
             "The CPU is jammed by a JAM opcode. Reset to continue."
+        case .midInstruction:
+            "Registers can be edited between instructions. Finish this instruction first."
+        case .invalidRegisters:
+            "The core does not accept those register values."
         }
     }
 }
@@ -99,6 +108,10 @@ public final class Machine {
     public private(set) var symbols: [Symbol] = []
     /// A ring of the latest cycles; `traceNext` is the oldest once it is full.
     private var records: [m6502_trace_t] = []
+    /// The instruction address of each record, in step with `records`.
+    private var owners: [UInt16?] = []
+    /// The instruction the latest cycle belongs to; nil outside one.
+    private var owner: UInt16?
     private var traceNext = 0
     /// The opcode address of the instruction in progress, or nil between instructions.
     private var fetched: UInt16?
@@ -168,6 +181,8 @@ public final class Machine {
         }
         self.symbols = symbols
         records = []
+        owners = []
+        owner = nil
         traceNext = 0
         lastCycle = nil
         try reset()
@@ -194,7 +209,39 @@ public final class Machine {
         let error = m6502_reset(cpu)
         precondition(error == M6502_OK)
         fetched = nil
+        owner = nil
         try stepInstruction()
+    }
+
+    /// Whether the CPU is between instructions, where its registers can be set.
+    public var canEditRegisters: Bool {
+        var snapshot = m6502_snapshot_t()
+        return m6502_get_snapshot(cpu, &snapshot) == M6502_OK && snapshot.step == 0
+            && !snapshot.jammed
+    }
+
+    /// Sets the registers. The core checks the values and takes them whole with the rest of its
+    /// state, so that only the registers change. Status bits U and B are not the caller's to set.
+    public func set(_ new: Registers) throws {
+        var snapshot = m6502_snapshot_t()
+        precondition(m6502_get_snapshot(cpu, &snapshot) == M6502_OK)
+        guard snapshot.step == 0, !snapshot.jammed else {
+            throw MachineError.midInstruction
+        }
+        snapshot.regs = m6502_registers_t(a: new.a, x: new.x, y: new.y, sp: new.sp, pc: new.pc, p: new.p)
+        guard m6502_set_snapshot(cpu, &snapshot) == M6502_OK else {
+            throw MachineError.invalidRegisters
+        }
+    }
+
+    /// Writes bytes into RAM from `address`. A write to the output address is not output, and an
+    /// input address is not read: this is the host changing memory, not the CPU.
+    public func poke(_ bytes: [UInt8], at address: UInt16) throws {
+        let start = Int(address)
+        guard start + bytes.count <= memory.count else {
+            throw MachineError.doesNotFit(size: bytes.count, address: address)
+        }
+        memory.replaceSubrange(start..<start + bytes.count, with: bytes)
     }
 
     /// One clock cycle.
@@ -213,6 +260,9 @@ public final class Machine {
             fetched = info.addr
         }
         record(&info)
+        if result != M6502_TICK_PROGRESS {
+            owner = nil
+        }
         if result == M6502_TICK_JAMMED {
             throw MachineError.jammed
         }
@@ -263,10 +313,16 @@ public final class Machine {
         var entry = m6502_trace_t()
         let error = m6502_get_trace(cpu, &info, &entry)
         precondition(error == M6502_OK)
+        if info.sync {
+            // An interrupt leaves PC on the opcode it discarded; a fetch moves past it.
+            owner = entry.regs.pc == info.addr ? nil : info.addr
+        }
         if records.count < Self.traceLimit {
             records.append(entry)
+            owners.append(owner)
         } else {
             records[traceNext] = entry
+            owners[traceNext] = owner
             traceNext = (traceNext + 1) % Self.traceLimit
         }
     }
@@ -275,7 +331,17 @@ public final class Machine {
     public var trace: [TraceEntry] {
         // In the order of m6502_access_kind_t.
         let access = ["Opcode", "Operand", "Data", "Dummy", "Stack", "Vector", "JAM"]
-        return (records[traceNext...] + records[..<traceNext]).map { entry in
+        var text: [UInt16: String] = [:]
+        let ordered = Array(zip(records, owners))
+        return (ordered[traceNext...] + ordered[..<traceNext]).map { entry, owner in
+            let instruction = owner.map { address in
+                if let known = text[address] {
+                    return known
+                }
+                let line = disassembly(from: address, count: 1)[0].text
+                text[address] = line
+                return line
+            }
             let cycle = entry.cycle
             let r = entry.regs
             var line = [CChar](repeating: 0, count: Int(M6502_TRACE_SIZE))
@@ -288,7 +354,9 @@ public final class Machine {
                     isOpcodeFetch: cycle.sync, isHeld: cycle.held),
                 access: access[Int(cycle.access.rawValue)],
                 registers: Registers(a: r.a, x: r.x, y: r.y, sp: r.sp, p: r.p, pc: r.pc),
-                opcode: entry.opcode, step: entry.step, text: line.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+                opcode: entry.opcode, step: entry.step,
+                text: line.withUnsafeBufferPointer { String(cString: $0.baseAddress!) },
+                instruction: instruction)
         }
     }
 
@@ -319,6 +387,23 @@ public final class Machine {
             }
             return Instruction(address: address, bytes: bytes, text: named, label: names[address])
         }
+    }
+
+    /// Bytes written as hexadecimal pairs, with or without spaces, commas and `$`: "A9 01", "$A9,$01"
+    /// or "A901". Nil if any other character is there, or a number has an odd digit count.
+    public static func bytes(fromHex text: String) -> [UInt8]? {
+        let digits = text.filter { !$0.isWhitespace && $0 != "," && $0 != "$" }
+        guard !digits.isEmpty, digits.count.isMultiple(of: 2), digits.allSatisfy(\.isHexDigit) else {
+            return nil
+        }
+        var bytes: [UInt8] = []
+        var index = digits.startIndex
+        while index < digits.endIndex {
+            let next = digits.index(index, offsetBy: 2)
+            bytes.append(UInt8(digits[index..<next], radix: 16)!)
+            index = next
+        }
+        return bytes
     }
 
     /// Queues bytes for the program to read from `inputAddress`.

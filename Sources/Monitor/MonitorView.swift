@@ -150,6 +150,8 @@ private struct MachinePane: View {
     @Bindable var model: Model
     @State private var keys = ""
     @State private var goText = ""
+    @State private var pokeAddress = ""
+    @State private var pokeBytes = ""
 
     private var snapshot: Snapshot { model.snapshot }
 
@@ -184,6 +186,7 @@ private struct MachinePane: View {
 
     private var processor: some View {
         let r = snapshot.registers
+        let editable = snapshot.canEditRegisters
         return VStack(alignment: .leading, spacing: 4) {
             Grid(horizontalSpacing: 24, verticalSpacing: 2) {
                 GridRow {
@@ -192,17 +195,36 @@ private struct MachinePane: View {
                     }
                 }
                 GridRow {
-                    Text(String(format: "$%04X", r.pc))
-                    Text(String(format: "$%02X", r.a))
-                    Text(String(format: "$%02X", r.x))
-                    Text(String(format: "$%02X", r.y))
-                    Text(String(format: "$%02X", r.sp))
-                    // Set flags stand out; clear ones are dimmed.
+                    HexField(value: r.pc, digits: 4, isEditable: editable) { value in
+                        model.edit { $0.pc = value }
+                    }
+                    HexField(value: UInt16(r.a), digits: 2, isEditable: editable) { value in
+                        model.edit { $0.a = UInt8(value) }
+                    }
+                    HexField(value: UInt16(r.x), digits: 2, isEditable: editable) { value in
+                        model.edit { $0.x = UInt8(value) }
+                    }
+                    HexField(value: UInt16(r.y), digits: 2, isEditable: editable) { value in
+                        model.edit { $0.y = UInt8(value) }
+                    }
+                    HexField(value: UInt16(r.sp), digits: 2, isEditable: editable) { value in
+                        model.edit { $0.sp = UInt8(value) }
+                    }
+                    // Set flags stand out; clear ones are dimmed. U and B are not the host's to set.
                     HStack(spacing: 2) {
                         ForEach(Array("NV-BDIZC".enumerated()), id: \.offset) { bit, letter in
-                            Text(String(letter))
+                            let mask = UInt8(0x80 >> bit)
+                            let label = Text(String(letter))
                                 .fontWeight(.bold)
-                                .opacity(r.p & (0x80 >> bit) != 0 ? 1 : 0.2)
+                                .opacity(r.p & mask != 0 ? 1 : 0.2)
+                            if editable && bit != 2 && bit != 3 {
+                                Button { model.edit { $0.p ^= mask } } label: { label }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Flag " + String(letter))
+                                    .help("Click to toggle")
+                            } else {
+                                label
+                            }
                         }
                     }
                     Text(snapshot.cycles, format: .number)
@@ -218,6 +240,13 @@ private struct MachinePane: View {
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
             }
+            Text(
+                editable
+                    ? "Click a value or flag to edit it. Return sets it."
+                    : "Registers can be edited between instructions, when the machine is paused."
+            )
+            .font(.caption)
+            .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
@@ -277,6 +306,15 @@ private struct MachinePane: View {
                     .frame(width: 130)
                     .onSubmit(go)
             }
+            HStack {
+                TextField("Write at label or $", text: $pokeAddress)
+                    .frame(width: 150)
+                    .onSubmit(poke)
+                TextField("Bytes in hex, such as A9 01", text: $pokeBytes)
+                    .onSubmit(poke)
+                Button("Write", action: poke)
+                    .help("Write the bytes into RAM. A write here is not output, and it moves nothing else.")
+            }
             Table(rows) {
                 TableColumn("Address") { row in
                     Text(String(format: "%02X%02X", snapshot.page, row.id * 16))
@@ -302,6 +340,23 @@ private struct MachinePane: View {
     private func show(page: UInt8) {
         model.page = page
         model.apply { await $0.view(page: page) }
+    }
+
+    private func poke() {
+        guard let address = model.resolve(pokeAddress) else {
+            return
+        }
+        guard let bytes = Machine.bytes(fromHex: pokeBytes) else {
+            model.error = "Bytes are pairs of hexadecimal digits, such as A9 01."
+            return
+        }
+        pokeBytes = ""
+        model.page = UInt8(address >> 8)
+        let page = model.page
+        model.apply { emulator in
+            _ = await emulator.poke(bytes, at: address)
+            return await emulator.view(page: page)
+        }
     }
 
     private func go() {
@@ -443,6 +498,11 @@ private struct DebugPane: View {
                     Text(entry.bus.isHeld ? "\(entry.access), held" : entry.access)
                 }
                 .width(min: 48, ideal: 54)
+                TableColumn("Instruction") { (entry: TraceEntry) in
+                    Text(entry.instruction ?? (entry.access == "JAM" ? "jammed" : "reset or interrupt"))
+                        .foregroundStyle(entry.bus.isOpcodeFetch ? .primary : .secondary)
+                }
+                .width(min: 90, ideal: 130)
                 TableColumn("PC") { (entry: TraceEntry) in
                     Text(String(format: "%04X", entry.registers.pc))
                 }
@@ -507,6 +567,44 @@ private struct DebugPane: View {
         if let address = model.resolve(showText) {
             showText = ""
             model.apply { await $0.showCode(at: address) }
+        }
+    }
+}
+
+/// A hexadecimal number edited in place. Return takes it, and leaving the field drops a change that
+/// was not taken.
+private struct HexField: View {
+    let value: UInt16
+    let digits: Int
+    let isEditable: Bool
+    let commit: (UInt16) -> Void
+    @State private var text = ""
+    @FocusState private var isFocused: Bool
+
+    private var formatted: String { String(format: "%0\(digits)X", value) }
+
+    var body: some View {
+        if isEditable {
+            HStack(spacing: 0) {
+                Text("$")
+                TextField("", text: $text)
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .focused($isFocused)
+                    .frame(width: CGFloat(digits) * 11)
+                    .onSubmit {
+                        let typed = text.hasPrefix("$") ? String(text.dropFirst()) : text
+                        // An invalid entry goes back to the value it replaces.
+                        if let number = UInt16(typed, radix: 16), Int(number) < 1 << (4 * digits) {
+                            commit(number)
+                        }
+                        text = formatted
+                    }
+                    .onChange(of: isFocused) { text = formatted }
+            }
+            .onChange(of: value, initial: true) { text = formatted }
+        } else {
+            Text("$" + formatted)
         }
     }
 }

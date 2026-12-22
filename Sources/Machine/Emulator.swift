@@ -18,6 +18,8 @@ public struct Snapshot: Sendable, Equatable {
     public var message: String?
     /// False while the listing shows code somewhere other than at the program counter.
     public var isFollowing = true
+    /// Registers can be set between instructions, and not while a run is going.
+    public var canEditRegisters = false
 
     public init() {}
 
@@ -68,6 +70,7 @@ public actor Emulator {
         // Left out of a run: a table replacing 200 rows at screen rate stalls the UI.
         s.trace = isRunning ? [] : machine.trace
         s.lines = machine.lines
+        s.canEditRegisters = !isRunning && machine.canEditRegisters
         return s
     }
 
@@ -92,6 +95,21 @@ public actor Emulator {
     public func reset() -> Snapshot { perform { try $0.reset() } }
     public func stepCycle() -> Snapshot { perform { try $0.tick() } }
     public func stepInstruction() -> Snapshot { perform { try $0.stepInstruction() } }
+
+    public func setRegisters(_ registers: Registers) -> Snapshot {
+        perform { try $0.set(registers) }
+    }
+
+    /// Writes into RAM without moving the machine, so the listing and breakpoint stop stay.
+    public func poke(_ bytes: [UInt8], at address: UInt16) -> Snapshot {
+        do {
+            message = nil
+            try machine.poke(bytes, at: address)
+        } catch {
+            message = "\(error)"
+        }
+        return snapshot()
+    }
 
     public func type(_ bytes: [UInt8]) -> Snapshot {
         machine.type(bytes)

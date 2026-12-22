@@ -1,3 +1,4 @@
+import AppKit
 import Machine
 import SwiftUI
 import UniformTypeIdentifiers
@@ -50,6 +51,7 @@ struct SourceView: View {
     @State private var selection = AttributedTextSelection()
     @State private var problems: [SourceProblem] = []
     @State private var selectedProblem: Int?
+    @State private var reveal: LineRequest?
     @State private var status = "Not assembled yet"
     @State private var isAssembling = false
     @FocusState private var isEditing: Bool
@@ -70,6 +72,7 @@ struct SourceView: View {
                     .font(.body.monospaced())
                     .autocorrectionDisabled()
                     .focused($isEditing)
+                    .background(RevealLine(request: reveal))
                     .frame(minHeight: 240)
                 if !problems.isEmpty {
                     problemList.frame(minHeight: 80, idealHeight: 120)
@@ -139,6 +142,7 @@ struct SourceView: View {
         if let range = range(ofLine: line) {
             selection = AttributedTextSelection(range: range)
             isEditing = true
+            reveal = LineRequest(line: line)
         }
     }
 
@@ -147,6 +151,17 @@ struct SourceView: View {
         problems = found
         selectedProblem = nil
         self.status = status
+        // Marking lines changes the editor's text, which the document counts as an edit. When it
+        // was clean before, it is made clean again once the editor has taken the marks.
+        let window = NSApp.keyWindow
+        let wasClean = window?.isDocumentEdited == false
+        defer {
+            if wasClean {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    window?.windowController?.document?.updateChangeCount(.changeCleared)
+                }
+            }
+        }
         text.backgroundColor = nil
         for problem in found.sorted(by: { !$0.isError && $1.isError }) {
             if problem.file == nil, let line = problem.line, let range = range(ofLine: line) {
@@ -186,5 +201,56 @@ struct SourceView: View {
                 show([], status: "\(error)")
             }
         }
+    }
+}
+
+/// A request to show a line; each one is new, even for a line asked for before.
+private struct LineRequest: Equatable {
+    let line: Int
+    let id = UUID()
+}
+
+/// Scrolls the editor to a line. TextEditor has no way to do it: neither its selection nor
+/// scrollPosition moves the view, so this finds its text view in the window.
+private struct RevealLine: NSViewRepresentable {
+    let request: LineRequest?
+
+    final class Coordinator {
+        var handled: LineRequest?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let request, request != context.coordinator.handled else {
+            return
+        }
+        context.coordinator.handled = request
+        // The problem list appears first and resizes the editor, so the scroll waits for that.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak view] in
+            guard let textView = view?.window?.contentView?.firstDescendant(of: NSTextView.self) else {
+                return
+            }
+            let text = textView.string as NSString
+            var start = 0
+            for _ in 1..<max(request.line, 1) {
+                start = NSMaxRange(text.lineRange(for: NSRange(location: start, length: 0)))
+            }
+            textView.scrollRangeToVisible(
+                text.lineRange(for: NSRange(location: min(start, text.length), length: 0)))
+        }
+    }
+}
+
+extension NSView {
+    fileprivate func firstDescendant<T: NSView>(of type: T.Type) -> T? {
+        for view in subviews {
+            if let match = view as? T ?? view.firstDescendant(of: type) {
+                return match
+            }
+        }
+        return nil
     }
 }

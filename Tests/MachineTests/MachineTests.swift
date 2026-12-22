@@ -219,3 +219,96 @@ private let recursion: [UInt8] = [
     #expect(await emulator.showCode(at: 0x8008).isFollowing == false)
     #expect(await emulator.followProgramCounter().isFollowing)
 }
+
+@Test func registersCanBeSetBetweenInstructions() throws {
+    let machine = Machine()
+    try machine.load([0xA9, 0x11, 0xEA, 0xEA], at: 0x8000)
+    #expect(machine.canEditRegisters)
+    var set = machine.registers
+    set.a = 0x55
+    set.pc = 0x8002
+    try machine.set(set)
+    #expect(machine.registers.a == 0x55 && machine.registers.pc == 0x8002)
+    try machine.stepInstruction()
+    // The NOP at $8002 ran, so A is as set and the LDA never did.
+    #expect(machine.registers.pc == 0x8003 && machine.registers.a == 0x55)
+}
+
+@Test func registersCannotBeSetInTheMiddleOfAnInstruction() throws {
+    let machine = Machine()
+    try machine.load([0xA9, 0x11, 0xEA], at: 0x8000)
+    try machine.tick()
+    #expect(!machine.canEditRegisters)
+    var set = machine.registers
+    set.a = 0x55
+    #expect(throws: MachineError.midInstruction) { try machine.set(set) }
+    #expect(machine.registers.a == 0)
+}
+
+@Test func registersTheCoreRefusesChangeNothing() throws {
+    let machine = Machine()
+    try machine.load([0xEA], at: 0x8000)
+    let before = machine.registers
+    var set = before
+    set.p |= 0x10  // B is no register bit
+    #expect(throws: MachineError.invalidRegisters) { try machine.set(set) }
+    #expect(machine.registers == before)
+}
+
+@Test func aPokeChangesRamWithoutOutputOrOtherEffects() throws {
+    let machine = Machine()
+    try machine.load([0xAD, 0x00, 0x90], at: 0x8000)  // LDA $9000
+    try machine.poke([0x7E], at: 0x9000)
+    try machine.stepInstruction()
+    #expect(machine.registers.a == 0x7E)
+    try machine.poke([0x41], at: Machine.outputAddress)
+    #expect(machine.output.isEmpty && machine.page(0xF0)[1] == 0x41)
+    #expect(throws: MachineError.doesNotFit(size: 2, address: 0xFFFF)) {
+        try machine.poke([1, 2], at: 0xFFFF)
+    }
+}
+
+@Test func hexBytesAreParsedInTheFormsPeopleType() {
+    #expect(Machine.bytes(fromHex: "A9 01") == [0xA9, 0x01])
+    #expect(Machine.bytes(fromHex: "$a9,$01") == [0xA9, 0x01])
+    #expect(Machine.bytes(fromHex: "a901") == [0xA9, 0x01])
+    for bad in ["", "A", "A9 0", "G1", "A9 -1"] {
+        #expect(Machine.bytes(fromHex: bad) == nil, "\(bad)")
+    }
+}
+
+@Test func theTraceNamesTheInstructionOfEachCycle() throws {
+    let machine = Machine()
+    try machine.load([0xA9, 0x11, 0xEA, 0xEA], at: 0x8000)
+    try machine.stepInstruction()
+    let trace = machine.trace
+    #expect(trace.prefix(7).allSatisfy { $0.instruction == nil })
+    #expect(trace.suffix(2).map(\.instruction) == ["LDA #$11", "LDA #$11"])
+}
+
+@Test func anInterruptEntryBelongsToNoInstruction() throws {
+    let machine = Machine()
+    try machine.load([0xEA, 0xEA, 0xEA], at: 0x8000)
+    machine.set(Lines(nmi: true))
+    try machine.stepInstruction()
+    try machine.stepInstruction()
+    // The NOP ran first; the next step is the seven cycles of the NMI entry.
+    let trace = machine.trace
+    #expect(trace.suffix(7).allSatisfy { $0.instruction == nil })
+    #expect(trace.dropLast(7).last?.instruction == "NOP")
+}
+
+@Test func theActorSetsRegistersAndPokesWithoutMovingTheListing() async throws {
+    let emulator = Emulator()
+    _ = await emulator.load([0xEA, 0xEA, 0xEA], at: 0x8000)
+    var set = await emulator.snapshot().registers
+    set.x = 0x42
+    let edited = await emulator.setRegisters(set)
+    #expect(edited.registers.x == 0x42 && edited.canEditRegisters && edited.message == nil)
+    _ = await emulator.showCode(at: 0x8002)
+    let poked = await emulator.poke([0xA9, 0x01], at: 0x8002)
+    #expect(!poked.isFollowing && poked.listing.first?.text == "LDA #$01")
+    let stepped = await emulator.stepCycle()
+    #expect(!stepped.canEditRegisters)
+    #expect(await emulator.setRegisters(set).message != nil)
+}

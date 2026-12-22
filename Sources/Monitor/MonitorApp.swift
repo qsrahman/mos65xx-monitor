@@ -87,6 +87,13 @@ final class Model {
         return address
     }
 
+    /// Sets registers from the ones shown, changed by `change`.
+    func edit(registers change: (inout Registers) -> Void) {
+        var registers = snapshot.registers
+        change(&registers)
+        apply { [registers] in await $0.setRegisters(registers) }
+    }
+
     /// The load address as typed, or nil with an error shown.
     func address() -> UInt16? {
         let address = UInt16(loadAddress, radix: 16)
