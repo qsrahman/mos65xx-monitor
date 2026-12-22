@@ -327,7 +327,17 @@ private struct MachinePane: View {
                 }
                 .width(52)
                 TableColumn("Bytes") { row in
-                    Text(row.bytes.map { String(format: "%02X", $0) }.joined(separator: " "))
+                    HStack(spacing: 4) {
+                        ForEach(Array(row.bytes.enumerated()), id: \.offset) { column, byte in
+                            let address = UInt16(snapshot.page) << 8 | UInt16(row.id * 16 + column)
+                            HexField(
+                                value: UInt16(byte), digits: 2, isEditable: true, prefix: "",
+                                characterWidth: 8
+                            ) { value in
+                                poke(UInt8(value), at: address)
+                            }
+                        }
+                    }
                 }
                 .width(min: 340)
                 TableColumn("ASCII") { row in
@@ -346,6 +356,15 @@ private struct MachinePane: View {
     private func show(page: UInt8) {
         model.page = page
         model.apply { await $0.view(page: page) }
+    }
+
+    /// Writes one byte typed into the memory table.
+    private func poke(_ byte: UInt8, at address: UInt16) {
+        let page = UInt8(address >> 8)
+        model.apply { emulator in
+            _ = await emulator.poke([byte], at: address)
+            return await emulator.view(page: page)
+        }
     }
 
     private func poke() {
@@ -505,14 +524,21 @@ private struct DebugPane: View {
                 HStack {
                     ForEach(snapshot.watchpoints.keys.sorted(), id: \.self) { address in
                         let kind = snapshot.watchpoints[address]
-                        Button(
-                            "\(kind?.letters ?? "") \(snapshot.name(of: address))",
-                            systemImage: "xmark.circle"
-                        ) {
-                            model.apply { await $0.watch(address, nil) }
+                        Menu("\(kind?.letters ?? "") \(snapshot.name(of: address))") {
+                            ForEach(WatchKind.allCases) { option in
+                                Button(option.rawValue, systemImage: option == kind ? "checkmark" : "") {
+                                    model.apply { await $0.watch(address, option) }
+                                }
+                            }
+                            Divider()
+                            Button("Remove", systemImage: "xmark.circle") {
+                                model.apply { await $0.watch(address, nil) }
+                            }
                         }
-                        .labelStyle(.titleAndIcon)
+                        .menuStyle(.button)
+                        .fixedSize()
                         .controlSize(.small)
+                        .help("Change what this watch stops on, or remove it")
                     }
                 }
             }
@@ -626,6 +652,8 @@ private struct HexField: View {
     let value: UInt16
     let digits: Int
     let isEditable: Bool
+    var prefix = "$"
+    var characterWidth: CGFloat = 11
     let commit: (UInt16) -> Void
     @State private var text = ""
     @FocusState private var isFocused: Bool
@@ -635,12 +663,12 @@ private struct HexField: View {
     var body: some View {
         if isEditable {
             HStack(spacing: 0) {
-                Text("$")
+                Text(prefix)
                 TextField("", text: $text)
                     .labelsHidden()
                     .textFieldStyle(.plain)
                     .focused($isFocused)
-                    .frame(width: CGFloat(digits) * 11)
+                    .frame(width: CGFloat(digits) * characterWidth)
                     .onSubmit {
                         let typed = text.hasPrefix("$") ? String(text.dropFirst()) : text
                         // An invalid entry goes back to the value it replaces.
@@ -653,7 +681,7 @@ private struct HexField: View {
             }
             .onChange(of: value, initial: true) { text = formatted }
         } else {
-            Text("$" + formatted)
+            Text(prefix + formatted)
         }
     }
 }
